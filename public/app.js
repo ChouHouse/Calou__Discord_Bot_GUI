@@ -58,6 +58,10 @@ const ICONS = {
   unplug:
     '<path d="m19 5 3-3"/><path d="m2 22 3-3"/><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"/><path d="M7.5 13.5 10 11"/><path d="M10.5 16.5 13 14"/><path d="m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z"/>',
   reply: '<polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/>',
+  forward: '<polyline points="15 17 20 12 15 7"/><path d="M4 18v-2a4 4 0 0 1 4-4h12"/>',
+  pin: '<line x1="12" x2="12" y1="17" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>',
+  arrowRight: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+  poll: '<path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
 };
 
@@ -1317,7 +1321,8 @@ function renderMessages(forceBottom = false) {
       prev.author.id === m.author.id &&
       !m.referenced_message &&
       new Date(m.timestamp) - new Date(prev.timestamp) < 7 * 60 * 1000 &&
-      [0, 19].includes(m.type ?? 0);
+      [0, 19].includes(m.type ?? 0) &&
+      [0, 19].includes(prev.type ?? 0);
     nodes.push(messageEl(m, grouped, guildId));
     prev = m;
   }
@@ -1332,12 +1337,24 @@ function messageEl(m, grouped, guildId) {
   const mine = author.id === state.me.id;
   const mentioned = m.mentions?.some((u) => u.id === state.me.id) || m.mention_everyone;
 
-  const contentHtml = renderMarkdown(m.content || "", guildId);
-  const noContent = !m.content && !m.attachments?.length && !m.embeds?.length && !m.sticker_items?.length;
-  const content = h("div", { class: `content ${noContent ? "empty" : ""}`, html: noContent ? "（無法讀取內容 — 需要 Message Content Intent）" : contentHtml });
-  if (m.edited_timestamp) content.append(h("span", { class: "edited" }, " (已編輯)"));
-
   const showProfile = (e) => openProfile(author.id, guildId, e.currentTarget);
+  if (SYSTEM_MESSAGES[m.type]) return systemMessageEl(m, guildId, showProfile);
+
+  let parts = messageParts(m, guildId);
+  for (const snap of m.message_snapshots || []) {
+    parts.push(h("div", { class: "forward" }, h("div", { class: "forward-label" }, icon("forward", 14), "已轉發"), messageParts(snap.message, guildId)));
+  }
+  if (!parts.length) {
+    // Discord blanks guild message content only when the bot lacks Message Content Intent (own messages, DMs and mentions are exempt).
+    const missingIntent = guildId && !(state.intents & INTENTS.MESSAGE_CONTENT) && !mine && !mentioned;
+    const note = m.pending ? "傳送中…" : missingIntent ? "（無法讀取內容 — 需要 Message Content Intent）" : "（此訊息類型目前無法顯示）";
+    parts = [h("div", { class: "content empty" }, note)];
+  }
+  if (m.edited_timestamp) {
+    const edited = h("span", { class: "edited" }, " (已編輯)");
+    const text = parts.find((el) => el.classList.contains("content"));
+    text ? text.append(edited) : parts.push(edited);
+  }
 
   return h(
     "div",
@@ -1371,12 +1388,7 @@ function messageEl(m, grouped, guildId) {
             author.bot ? h("span", { class: "tag" }, "BOT") : null,
             h("span", { class: "ts", title: new Date(m.timestamp).toLocaleString("zh-TW") }, fmtTime(m.timestamp)),
           ),
-      content,
-      attachmentsEl(m),
-      (m.embeds || []).map(embedEl),
-      (m.sticker_items || []).map((s) =>
-        h("img", { src: `${CDN}/stickers/${s.id}.png?size=160`, alt: s.name, title: s.name, style: "width:160px;height:160px" }),
-      ),
+      parts,
     ),
     mine && !m.pending
       ? h(
@@ -1386,6 +1398,88 @@ function messageEl(m, grouped, guildId) {
           h("button", { class: "icon-btn danger", title: "刪除", onclick: () => deleteMessage(m) }, icon("trash", 16)),
         )
       : null,
+  );
+}
+
+// Content, attachments, embeds, stickers and poll of a message (or of a forwarded snapshot). Empty array if nothing displayable.
+function messageParts(m, guildId) {
+  const embeds = m.embeds || [];
+  // Like Discord, hide a bare GIF/image link when its preview is shown.
+  const content = (m.content || "").trim();
+  const linkOnly = embeds.length === 1 && ["gifv", "image"].includes(embeds[0].type) && content === embeds[0].url;
+  return [
+    content && !linkOnly ? h("div", { class: "content", html: renderMarkdown(m.content, guildId) }) : null,
+    attachmentsEl(m),
+    embeds.map(embedEl),
+    (m.sticker_items || []).map((s) =>
+      h("img", {
+        src: `${CDN}/stickers/${s.id}.${s.format_type === 4 ? "gif" : "png"}?size=160`,
+        alt: s.name,
+        title: s.name,
+        style: "width:160px;height:160px",
+      }),
+    ),
+    m.poll ? pollEl(m.poll) : null,
+  ]
+    .flat()
+    .filter(Boolean);
+}
+
+function pollEl(poll) {
+  const counts = new Map((poll.results?.answer_counts || []).map((c) => [c.id, c.count]));
+  const total = [...counts.values()].reduce((a, b) => a + b, 0);
+  const ended = poll.results?.is_finalized || (poll.expiry && new Date(poll.expiry) < new Date());
+  return h(
+    "div",
+    { class: "poll" },
+    h("div", { class: "poll-q" }, icon("poll", 16), poll.question?.text || "投票"),
+    poll.answers.map((a) => {
+      const n = counts.get(a.answer_id) || 0;
+      const pct = total ? Math.round((n / total) * 100) : 0;
+      return h(
+        "div",
+        { class: "poll-a" },
+        h("span", { class: "poll-bar", style: `width:${pct}%` }),
+        h("span", { class: "poll-text" }, a.poll_media?.emoji?.name ? a.poll_media.emoji.name + " " : "", a.poll_media?.text || ""),
+        h("span", { class: "poll-n" }, `${n} 票 · ${pct}%`),
+      );
+    }),
+    h("div", { class: "small muted" }, `共 ${total} 票`, ended ? " · 已結束" : poll.expiry ? ` · ${fmtTime(poll.expiry)} 結束` : ""),
+  );
+}
+
+// System message types rendered as a single line, e.g. "Karomu 釘選了一則訊息".
+const SYSTEM_MESSAGES = {
+  1: ["arrowRight", "將某人加入了群組"],
+  2: ["arrowRight", "將某人移出了群組"],
+  3: ["message", "開始了通話"],
+  4: ["pencil", (m) => `變更了頻道名稱：${m.content}`],
+  6: ["pin", "在此頻道釘選了一則訊息"],
+  7: ["arrowRight", "加入了伺服器"],
+  8: ["users", "加成了伺服器"],
+  9: ["users", "加成了伺服器，伺服器達到 1 級"],
+  10: ["users", "加成了伺服器，伺服器達到 2 級"],
+  11: ["users", "加成了伺服器，伺服器達到 3 級"],
+  12: ["announcement", (m) => `追蹤了 ${m.content}`],
+  18: ["forum", (m) => `建立了討論串：${m.content}`],
+  46: ["poll", "的投票已結束"],
+};
+
+function systemMessageEl(m, guildId, showProfile) {
+  const [iconName, text] = SYSTEM_MESSAGES[m.type];
+  return h(
+    "div",
+    { class: "msg head system", "data-id": m.id },
+    h("div", { class: "gutter" }, icon(iconName, 18)),
+    h(
+      "div",
+      { class: "body" },
+      h("span", { class: "author", onclick: showProfile }, displayName(state.users.get(m.author.id) || m.author, guildId)),
+      " ",
+      typeof text === "function" ? text(m) : text,
+      " ",
+      h("span", { class: "ts" }, fmtTime(m.timestamp)),
+    ),
   );
 }
 
@@ -1426,7 +1520,15 @@ function embedEl(e) {
   const img = e.image?.proxy_url || e.image?.url || (e.type === "image" ? e.thumbnail?.proxy_url || e.thumbnail?.url : null);
   if (e.type === "image" && img)
     return h("div", { class: "attachments" }, h("img", { src: img, alt: "", loading: "lazy", ...imageBox(e.image || e.thumbnail) }));
-  if (!e.title && !e.description && !img && !e.fields?.length) return null;
+  if (e.type === "gifv" && e.video)
+    return h(
+      "div",
+      { class: "attachments" },
+      h("video", { src: e.video.proxy_url || e.video.url, autoplay: true, loop: true, muted: true, playsinline: true, ...imageBox(e.video) }),
+    );
+  // Video links (YouTube etc.): show the thumbnail, linked to the video.
+  const thumb = !img && e.type === "video" && e.thumbnail ? e.thumbnail : null;
+  if (!e.title && !e.description && !img && !thumb && !e.fields?.length) return null;
   return h(
     "div",
     { class: "embed", style: color },
@@ -1437,6 +1539,13 @@ function embedEl(e) {
       h("div", { style: "margin-top:6px" }, h("div", { class: "e-title small" }, f.name), h("div", { class: "e-desc", html: renderMarkdown(f.value) })),
     ),
     img ? h("img", { src: img, alt: "", loading: "lazy", ...imageBox(e.image || e.thumbnail) }) : null,
+    thumb
+      ? h(
+          "a",
+          { href: e.url || e.video?.url, target: "_blank", rel: "noopener noreferrer" },
+          h("img", { src: thumb.proxy_url || thumb.url, alt: "", loading: "lazy", ...imageBox(thumb) }),
+        )
+      : null,
     e.footer?.text ? h("div", { class: "small muted", style: "margin-top:6px" }, e.footer.text) : null,
   );
 }
