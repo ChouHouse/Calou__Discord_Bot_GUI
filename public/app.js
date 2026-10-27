@@ -1,0 +1,2025 @@
+"use strict";
+
+/* =========================================================================
+ * Calou Bot Client — Discord web client for bot accounts.
+ * REST goes through the Worker at /api/*, Gateway through the Worker at /gateway.
+ * ========================================================================= */
+
+const CDN = "https://cdn.discordapp.com";
+
+const INTENTS = {
+  GUILDS: 1 << 0,
+  GUILD_MEMBERS: 1 << 1, // privileged
+  GUILD_PRESENCES: 1 << 8, // privileged
+  GUILD_MESSAGES: 1 << 9,
+  GUILD_MESSAGE_TYPING: 1 << 11,
+  DIRECT_MESSAGES: 1 << 12,
+  DIRECT_MESSAGE_TYPING: 1 << 14,
+  MESSAGE_CONTENT: 1 << 15, // privileged
+};
+const PRIVILEGED = INTENTS.GUILD_MEMBERS | INTENTS.GUILD_PRESENCES | INTENTS.MESSAGE_CONTENT;
+const ALL_INTENTS = Object.values(INTENTS).reduce((a, b) => a | b, 0);
+
+const PERM = {
+  ADMINISTRATOR: 1n << 3n,
+  VIEW_CHANNEL: 1n << 10n,
+  SEND_MESSAGES: 1n << 11n,
+  READ_MESSAGE_HISTORY: 1n << 16n,
+};
+const ALL_PERMS = (1n << 64n) - 1n;
+
+const CHANNEL = { TEXT: 0, DM: 1, VOICE: 2, GROUP_DM: 3, CATEGORY: 4, ANNOUNCEMENT: 5, STAGE: 13, FORUM: 15 };
+const TEXT_TYPES = [CHANNEL.TEXT, CHANNEL.ANNOUNCEMENT];
+
+const STATUS_LABEL = { online: "線上", idle: "閒置", dnd: "請勿打擾", invisible: "隱形", offline: "離線" };
+
+/* ---------------- state ---------------- */
+
+const state = {
+  token: null,
+  me: null,
+  application: null,
+  intents: ALL_INTENTS,
+  gateway: null,
+  guilds: new Map(), // id -> guild (with Maps for channels/roles/members/presences)
+  dms: new Map(), // channel id -> { id, recipient }
+  users: new Map(), // id -> user
+  messages: new Map(), // channel id -> { list: [], hasMore, loading }
+  unread: new Map(), // channel id -> count
+  typing: new Map(), // channel id -> Map(userId -> timeout)
+  current: { guildId: null, channelId: null }, // guildId null = Home (DMs)
+  presence: loadJSON("calou.presence", { status: "online", custom: "" }),
+  pendingFiles: [],
+  membersRequested: new Set(),
+  lastTypingSent: 0,
+};
+
+/* ---------------- small helpers ---------------- */
+
+const $ = (sel) => document.querySelector(sel);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k === "style") el.style.cssText = v;
+    else if (k === "html") el.innerHTML = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat(Infinity)) {
+    if (c == null || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+// Like replaceChildren, but flattens nested arrays and drops null/false (same rules as h()).
+function fill(el, ...children) {
+  el.replaceChildren(...children.flat(Infinity).filter((c) => c != null && c !== false));
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+function loadJSON(key, fallback) {
+  try {
+    const v = localStorage.getItem(key);
+    return v ? JSON.parse(v) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+function saveJSON(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function toast(text, type = "info", ms = 5000) {
+  const el = h("div", { class: `toast ${type}` }, text);
+  $("#toasts").append(el);
+  setTimeout(() => el.remove(), ms);
+}
+
+function snowflakeDate(id) {
+  return new Date(Number((BigInt(id) >> 22n) + 1420070400000n));
+}
+
+function fmtTime(iso) {
+  const d = new Date(iso);
+  const now = new Date();
+  const time = d.toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === now.toDateString()) return `今天 ${time}`;
+  const y = new Date(now);
+  y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return `昨天 ${time}`;
+  return `${d.toLocaleDateString("zh-TW")} ${time}`;
+}
+
+function avatarUrl(user, size = 64) {
+  if (!user) return `${CDN}/embed/avatars/0.png`;
+  if (user.avatar) {
+    const ext = user.avatar.startsWith("a_") ? "gif" : "png";
+    return `${CDN}/avatars/${user.id}/${user.avatar}.${ext}?size=${size}`;
+  }
+  const idx = user.discriminator && user.discriminator !== "0" ? Number(user.discriminator) % 5 : Number((BigInt(user.id) >> 22n) % 6n);
+  return `${CDN}/embed/avatars/${idx}.png`;
+}
+
+function memberAvatarUrl(guildId, member, user, size = 64) {
+  if (member?.avatar) return `${CDN}/guilds/${guildId}/users/${user.id}/avatars/${member.avatar}.png?size=${size}`;
+  return avatarUrl(user, size);
+}
+
+function bannerUrl(user, size = 600) {
+  if (!user?.banner) return null;
+  const ext = user.banner.startsWith("a_") ? "gif" : "png";
+  return `${CDN}/banners/${user.id}/${user.banner}.${ext}?size=${size}`;
+}
+
+function guildIconUrl(g, size = 96) {
+  return g.icon ? `${CDN}/icons/${g.id}/${g.icon}.png?size=${size}` : null;
+}
+
+function acronym(name) {
+  return name
+    .split(/\s+/)
+    .map((w) => [...w][0] || "")
+    .join("")
+    .slice(0, 4);
+}
+
+function cacheUser(u) {
+  if (!u?.id) return u;
+  const prev = state.users.get(u.id);
+  const merged = prev ? { ...prev, ...u } : u;
+  state.users.set(u.id, merged);
+  return merged;
+}
+
+function displayName(user, guildId) {
+  if (!user) return "未知使用者";
+  const m = guildId ? state.guilds.get(guildId)?.members.get(user.id) : null;
+  return m?.nick || user.global_name || user.username;
+}
+
+function statusOf(userId, guildId) {
+  if (userId === state.me?.id) return state.gateway?.connected ? state.presence.status : "offline";
+  if (guildId) return state.guilds.get(guildId)?.presences.get(userId)?.status || "offline";
+  for (const g of state.guilds.values()) {
+    const p = g.presences.get(userId);
+    if (p && p.status !== "offline") return p.status;
+  }
+  return "offline";
+}
+
+function customStatusOf(userId, guildId) {
+  if (userId === state.me?.id) return state.gateway?.connected ? state.presence.custom : "";
+  const p = guildId ? state.guilds.get(guildId)?.presences.get(userId) : null;
+  const act = p?.activities?.find((a) => a.type === 4) || p?.activities?.[0];
+  if (!act) return "";
+  if (act.type === 4) return act.state || "";
+  const verb = { 0: "正在玩", 1: "直播", 2: "正在聽", 3: "正在看", 5: "競賽中" }[act.type] || "";
+  return `${verb} ${act.name}`.trim();
+}
+
+function roleColor(guildId, member) {
+  const g = state.guilds.get(guildId);
+  if (!g || !member) return null;
+  const roles = (member.roles || []).map((id) => g.roles.get(id)).filter((r) => r && r.color);
+  roles.sort((a, b) => b.position - a.position);
+  return roles[0] ? "#" + roles[0].color.toString(16).padStart(6, "0") : null;
+}
+
+function avatarEl(src, status, cls = "") {
+  return h("span", { class: `av ${cls}` }, h("img", { class: "avatar", src, alt: "", loading: "lazy" }), status ? h("span", { class: `dot ${status}` }) : null);
+}
+
+/* ---------------- REST ---------------- */
+
+const ERROR_TEXT = {
+  10003: "找不到頻道",
+  10013: "找不到使用者",
+  50001: "沒有存取權限（Missing Access）",
+  50007: "無法傳送訊息給此使用者（可能關閉了私訊或沒有共同伺服器）",
+  50013: "機器人缺少權限（Missing Permissions）",
+  50035: "表單內容無效",
+  40001: "未授權",
+};
+
+async function api(method, path, body, retried = false) {
+  const opts = { method, headers: { Authorization: `Bot ${state.token}` } };
+  if (body instanceof FormData) opts.body = body;
+  else if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(`/api${path}`, opts);
+  if (res.status === 429 && !retried) {
+    const j = await res.json().catch(() => ({}));
+    await sleep(((j.retry_after ?? Number(res.headers.get("retry-after"))) || 1) * 1000);
+    return api(method, path, body, true);
+  }
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    let msg = ERROR_TEXT[data?.code] || data?.message || `HTTP ${res.status}`;
+    if (data?.errors) msg += "：" + flattenErrors(data.errors).join("；");
+    const err = new Error(msg);
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+function flattenErrors(obj, path = "") {
+  if (obj?._errors) return obj._errors.map((e) => `${path} ${e.message}`.trim());
+  return Object.entries(obj || {}).flatMap(([k, v]) => flattenErrors(v, path ? `${path}.${k}` : k));
+}
+
+/* ---------------- Gateway ---------------- */
+
+class Gateway {
+  constructor(token, intents, handlers) {
+    this.token = token;
+    this.intents = intents;
+    this.handlers = handlers;
+    this.ws = null;
+    this.seq = null;
+    this.sessionId = null;
+    this.resumeUrl = null;
+    this.hbTimer = null;
+    this.acked = true;
+    this.manual = false;
+    this.backoff = 1000;
+    this.connected = false;
+  }
+
+  connect() {
+    this.manual = false;
+    clearTimeout(this.retryTimer);
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const resume = this.sessionId && this.resumeUrl ? `?resume=${encodeURIComponent(this.resumeUrl)}` : "";
+    this.handlers.state("connecting");
+    const ws = new WebSocket(`${proto}//${location.host}/gateway${resume}`);
+    this.ws = ws;
+    ws.onmessage = (e) => this.onPayload(JSON.parse(e.data));
+    ws.onclose = (e) => {
+      if (this.ws === ws) this.onClose(e);
+    };
+  }
+
+  send(op, d) {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ op, d }));
+  }
+
+  identify() {
+    this.send(2, {
+      token: this.token,
+      intents: this.intents,
+      properties: { os: navigator.platform || "web", browser: "Calou Bot Client", device: "Calou Bot Client" },
+      presence: presencePayload(),
+      large_threshold: 250,
+    });
+  }
+
+  onPayload(p) {
+    if (p.s != null) this.seq = p.s;
+    switch (p.op) {
+      case 10: // HELLO
+        this.startHeartbeat(p.d.heartbeat_interval);
+        if (this.sessionId) this.send(6, { token: this.token, session_id: this.sessionId, seq: this.seq });
+        else this.identify();
+        break;
+      case 11: // HEARTBEAT ACK
+        this.acked = true;
+        break;
+      case 1: // heartbeat request
+        this.send(1, this.seq);
+        break;
+      case 7: // RECONNECT
+        this.reconnect(true);
+        break;
+      case 9: // INVALID SESSION
+        if (!p.d) this.clearSession();
+        setTimeout(() => this.reconnect(!!p.d), 1000 + Math.random() * 4000);
+        break;
+      case 0:
+        if (p.t === "READY") {
+          this.sessionId = p.d.session_id;
+          this.resumeUrl = p.d.resume_gateway_url;
+        }
+        if (p.t === "READY" || p.t === "RESUMED") {
+          this.connected = true;
+          this.backoff = 1000;
+          this.handlers.state("connected");
+        }
+        this.handlers.dispatch(p.t, p.d);
+        break;
+    }
+  }
+
+  startHeartbeat(interval) {
+    this.stopHeartbeat();
+    this.acked = true;
+    const beat = () => {
+      if (!this.acked) return this.reconnect(true); // zombie connection
+      this.acked = false;
+      this.send(1, this.seq);
+    };
+    this.hbTimer = setTimeout(() => {
+      beat();
+      this.hbTimer = setInterval(beat, interval);
+    }, interval * Math.random());
+  }
+
+  stopHeartbeat() {
+    clearTimeout(this.hbTimer);
+    clearInterval(this.hbTimer);
+  }
+
+  clearSession() {
+    this.sessionId = null;
+    this.seq = null;
+    this.resumeUrl = null;
+  }
+
+  onClose(e) {
+    this.stopHeartbeat();
+    this.connected = false;
+    if (this.manual) return this.handlers.state("offline");
+
+    const fatal = { 4004: "Token 無效，請重新登入", 4010: "Shard 設定無效", 4011: "需要分片（伺服器太多）", 4012: "API 版本無效", 4013: "Intent 無效" };
+    if (fatal[e.code]) {
+      this.handlers.state("offline");
+      return this.handlers.fatal(e.code, fatal[e.code]);
+    }
+    if (e.code === 4014) {
+      // Privileged intents not enabled in the Developer Portal — retry without them.
+      this.intents &= ~PRIVILEGED;
+      this.clearSession();
+      this.handlers.intentsReduced();
+    }
+    if ([4007, 4009].includes(e.code)) this.clearSession();
+
+    this.handlers.state("reconnecting");
+    this.retryTimer = setTimeout(() => this.connect(), this.backoff);
+    this.backoff = Math.min(this.backoff * 2, 30000);
+  }
+
+  reconnect(resume) {
+    if (!resume) this.clearSession();
+    this.stopHeartbeat();
+    const old = this.ws;
+    this.ws = null;
+    try {
+      old?.close(4000, "reconnect"); // non-1000 code keeps the session resumable
+    } catch {
+      /* ignore */
+    }
+    this.connect();
+  }
+
+  disconnect() {
+    this.manual = true;
+    this.stopHeartbeat();
+    clearTimeout(this.retryTimer);
+    this.clearSession();
+    try {
+      this.ws?.close(1000, "bye"); // 1000 ends the session; the bot goes offline
+    } catch {
+      /* ignore */
+    }
+  }
+
+  updatePresence() {
+    this.send(3, presencePayload());
+  }
+
+  requestMembers(guildId) {
+    this.send(8, { guild_id: guildId, query: "", limit: 0, presences: !!(this.intents & INTENTS.GUILD_PRESENCES) });
+  }
+}
+
+function presencePayload() {
+  const { status, custom } = state.presence;
+  return {
+    since: null,
+    afk: false,
+    status,
+    activities: custom ? [{ name: "Custom Status", type: 4, state: custom }] : [],
+  };
+}
+
+/* ---------------- Gateway event handling ---------------- */
+
+function normalizeGuild(g) {
+  const guild = {
+    ...g,
+    channels: new Map(),
+    roles: new Map(),
+    members: new Map(),
+    presences: new Map(),
+  };
+  for (const c of g.channels || []) guild.channels.set(c.id, { ...c, guild_id: g.id });
+  for (const r of g.roles || []) guild.roles.set(r.id, r);
+  for (const m of g.members || []) {
+    cacheUser(m.user);
+    guild.members.set(m.user.id, m);
+  }
+  for (const p of g.presences || []) guild.presences.set(p.user.id, p);
+  delete guild.threads;
+  return guild;
+}
+
+function onDispatch(t, d) {
+  switch (t) {
+    case "READY":
+      state.me = cacheUser(d.user);
+      state.application = d.application;
+      renderUserPanel();
+      break;
+
+    case "GUILD_CREATE": {
+      if (d.unavailable) break;
+      const prev = state.guilds.get(d.id);
+      const g = normalizeGuild(d);
+      if (prev) g.approximate_presence_count = prev.approximate_presence_count;
+      state.guilds.set(d.id, g);
+      state.membersRequested.delete(d.id); // fresh session: member cache was rebuilt
+      renderGuilds();
+      if (!state.current.channelId) renderEmpty();
+      if (state.current.guildId === d.id) {
+        renderSidebar();
+        renderMembers();
+        requestMembersOnce(d.id);
+      }
+      break;
+    }
+    case "GUILD_UPDATE": {
+      const g = state.guilds.get(d.id);
+      if (g) Object.assign(g, { name: d.name, icon: d.icon, owner_id: d.owner_id, description: d.description });
+      renderGuilds();
+      if (state.current.guildId === d.id) renderSidebar();
+      break;
+    }
+    case "GUILD_DELETE":
+      if (d.unavailable) break;
+      state.guilds.delete(d.id);
+      if (state.current.guildId === d.id) selectGuild(null);
+      renderGuilds();
+      toast("機器人已離開或被移出一個伺服器", "warn");
+      break;
+
+    case "GUILD_ROLE_CREATE":
+    case "GUILD_ROLE_UPDATE":
+      state.guilds.get(d.guild_id)?.roles.set(d.role.id, d.role);
+      break;
+    case "GUILD_ROLE_DELETE":
+      state.guilds.get(d.guild_id)?.roles.delete(d.role_id);
+      break;
+
+    case "CHANNEL_CREATE":
+    case "CHANNEL_UPDATE":
+      if (d.guild_id) {
+        state.guilds.get(d.guild_id)?.channels.set(d.id, d);
+        if (state.current.guildId === d.guild_id) renderSidebar();
+        if (state.current.channelId === d.id) renderChatHeader();
+      } else if (d.type === CHANNEL.DM) {
+        addDm(d);
+      }
+      break;
+    case "CHANNEL_DELETE":
+      if (d.guild_id) {
+        state.guilds.get(d.guild_id)?.channels.delete(d.id);
+        if (state.current.channelId === d.id) selectChannel(null);
+        if (state.current.guildId === d.guild_id) renderSidebar();
+      }
+      break;
+
+    case "GUILD_MEMBER_ADD": {
+      const g = state.guilds.get(d.guild_id);
+      if (!g) break;
+      cacheUser(d.user);
+      g.members.set(d.user.id, d);
+      g.member_count = (g.member_count || 0) + 1;
+      refreshGuildView(d.guild_id);
+      break;
+    }
+    case "GUILD_MEMBER_UPDATE": {
+      const g = state.guilds.get(d.guild_id);
+      if (!g) break;
+      cacheUser(d.user);
+      g.members.set(d.user.id, { ...g.members.get(d.user.id), ...d });
+      refreshGuildView(d.guild_id);
+      break;
+    }
+    case "GUILD_MEMBER_REMOVE": {
+      const g = state.guilds.get(d.guild_id);
+      if (!g) break;
+      g.members.delete(d.user.id);
+      g.presences.delete(d.user.id);
+      g.member_count = Math.max(0, (g.member_count || 1) - 1);
+      refreshGuildView(d.guild_id);
+      break;
+    }
+    case "GUILD_MEMBERS_CHUNK": {
+      const g = state.guilds.get(d.guild_id);
+      if (!g) break;
+      for (const m of d.members) {
+        cacheUser(m.user);
+        g.members.set(m.user.id, m);
+      }
+      for (const p of d.presences || []) g.presences.set(p.user.id, p);
+      if (d.chunk_index === d.chunk_count - 1) g.membersComplete = true;
+      refreshGuildView(d.guild_id);
+      break;
+    }
+    case "PRESENCE_UPDATE": {
+      const g = state.guilds.get(d.guild_id);
+      if (!g) break;
+      if (d.user.username) cacheUser(d.user);
+      g.presences.set(d.user.id, d);
+      refreshGuildView(d.guild_id, true);
+      if (!state.current.guildId) renderSidebar();
+      break;
+    }
+
+    case "MESSAGE_CREATE":
+      onMessageCreate(d);
+      break;
+    case "MESSAGE_UPDATE": {
+      const bucket = state.messages.get(d.channel_id);
+      const i = bucket?.list.findIndex((m) => m.id === d.id) ?? -1;
+      if (i >= 0) {
+        bucket.list[i] = { ...bucket.list[i], ...d };
+        if (state.current.channelId === d.channel_id) renderMessages();
+      }
+      break;
+    }
+    case "MESSAGE_DELETE": {
+      const bucket = state.messages.get(d.channel_id);
+      if (!bucket) break;
+      bucket.list = bucket.list.filter((m) => m.id !== d.id);
+      if (state.current.channelId === d.channel_id) renderMessages();
+      break;
+    }
+    case "MESSAGE_DELETE_BULK": {
+      const bucket = state.messages.get(d.channel_id);
+      if (!bucket) break;
+      const ids = new Set(d.ids);
+      bucket.list = bucket.list.filter((m) => !ids.has(m.id));
+      if (state.current.channelId === d.channel_id) renderMessages();
+      break;
+    }
+
+    case "TYPING_START":
+      onTyping(d);
+      break;
+  }
+}
+
+function refreshGuildView(guildId, presenceOnly = false) {
+  if (state.current.guildId !== guildId) return;
+  renderMembersSoon();
+  if (!presenceOnly) renderSidebarHeader();
+  else renderSidebarHeaderSoon();
+}
+
+let membersRenderPending = false;
+function renderMembersSoon() {
+  if (membersRenderPending) return;
+  membersRenderPending = true;
+  requestAnimationFrame(() => {
+    membersRenderPending = false;
+    renderMembers();
+  });
+}
+let headerRenderPending = false;
+function renderSidebarHeaderSoon() {
+  if (headerRenderPending) return;
+  headerRenderPending = true;
+  setTimeout(() => {
+    headerRenderPending = false;
+    renderSidebarHeader();
+  }, 500);
+}
+
+function onMessageCreate(m) {
+  cacheUser(m.author);
+  if (m.member && m.guild_id) {
+    const g = state.guilds.get(m.guild_id);
+    if (g && !g.members.has(m.author.id)) g.members.set(m.author.id, { ...m.member, user: m.author });
+  }
+
+  if (!m.guild_id) {
+    if (!state.dms.has(m.channel_id)) {
+      const recipient = m.author.id !== state.me.id ? m.author : null;
+      if (recipient) addDm({ id: m.channel_id, recipients: [recipient] });
+      else
+        api("GET", `/channels/${m.channel_id}`)
+          .then(addDm)
+          .catch(() => {});
+    } else {
+      // move to top of DM list
+      const dm = state.dms.get(m.channel_id);
+      dm.last = m.id;
+      persistDms();
+      if (!state.current.guildId) renderSidebar();
+    }
+  }
+
+  clearTyping(m.channel_id, m.author.id);
+
+  const bucket = state.messages.get(m.channel_id);
+  if (bucket && !bucket.list.some((x) => x.id === m.id)) {
+    // Replace our optimistic copy if this is the echo of what we just sent.
+    const pendingIdx = m.nonce ? bucket.list.findIndex((x) => x.pending && x.nonce === m.nonce) : -1;
+    if (pendingIdx >= 0) bucket.list[pendingIdx] = m;
+    else bucket.list.push(m);
+  }
+
+  if (state.current.channelId === m.channel_id && document.visibilityState === "visible") {
+    renderMessages();
+  } else if (m.author.id !== state.me.id) {
+    state.unread.set(m.channel_id, (state.unread.get(m.channel_id) || 0) + 1);
+    renderGuilds();
+    if (state.current.guildId === (m.guild_id || null)) renderSidebar();
+    if (!m.guild_id) notify(m);
+  }
+}
+
+function notify(m) {
+  toast(`💬 ${displayName(m.author)}：${(m.content || "[附件]").slice(0, 80)}`);
+  if ("Notification" in window && Notification.permission === "granted" && document.visibilityState !== "visible") {
+    new Notification(displayName(m.author), { body: m.content || "[附件]", icon: avatarUrl(m.author) });
+  }
+}
+
+function onTyping(d) {
+  if (d.user_id === state.me?.id) return;
+  if (d.member?.user) cacheUser(d.member.user);
+  let map = state.typing.get(d.channel_id);
+  if (!map) state.typing.set(d.channel_id, (map = new Map()));
+  clearTimeout(map.get(d.user_id));
+  map.set(
+    d.user_id,
+    setTimeout(() => clearTyping(d.channel_id, d.user_id), 10000),
+  );
+  if (state.current.channelId === d.channel_id) renderTyping();
+}
+
+function clearTyping(channelId, userId) {
+  const map = state.typing.get(channelId);
+  if (!map?.has(userId)) return;
+  clearTimeout(map.get(userId));
+  map.delete(userId);
+  if (state.current.channelId === channelId) renderTyping();
+}
+
+/* ---------------- DMs ---------------- */
+
+function dmStoreKey() {
+  return `calou.dms.${state.me.id}`;
+}
+
+function loadDms() {
+  for (const dm of loadJSON(dmStoreKey(), [])) {
+    cacheUser(dm.recipient);
+    state.dms.set(dm.id, dm);
+  }
+}
+
+function persistDms() {
+  saveJSON(dmStoreKey(), [...state.dms.values()]);
+}
+
+function addDm(channel) {
+  const recipient = channel.recipients?.[0];
+  if (!recipient) return null;
+  cacheUser(recipient);
+  const dm = { id: channel.id, recipient, last: channel.last_message_id || channel.id };
+  state.dms.set(channel.id, { ...state.dms.get(channel.id), ...dm });
+  persistDms();
+  if (!state.current.guildId) renderSidebar();
+  return dm;
+}
+
+async function openDm(userId) {
+  try {
+    const ch = await api("POST", "/users/@me/channels", { recipient_id: userId });
+    addDm(ch);
+    closePopover();
+    selectGuild(null);
+    selectChannel(ch.id);
+  } catch (e) {
+    toast(`無法開啟私訊：${e.message}`, "error");
+  }
+}
+
+/* ---------------- permissions ---------------- */
+
+function channelPermissions(guild, channel) {
+  if (!guild || !state.me) return ALL_PERMS;
+  if (guild.owner_id === state.me.id) return ALL_PERMS;
+  const member = guild.members.get(state.me.id);
+  if (!member) return ALL_PERMS; // unknown — let Discord decide
+  let base = BigInt(guild.roles.get(guild.id)?.permissions || 0);
+  for (const r of member.roles) base |= BigInt(guild.roles.get(r)?.permissions || 0);
+  if (base & PERM.ADMINISTRATOR) return ALL_PERMS;
+
+  let p = base;
+  const ow = channel.permission_overwrites || [];
+  const everyone = ow.find((o) => o.id === guild.id);
+  if (everyone) p = (p & ~BigInt(everyone.deny)) | BigInt(everyone.allow);
+  let allow = 0n;
+  let deny = 0n;
+  for (const o of ow) {
+    if (o.type === 0 && member.roles.includes(o.id)) {
+      allow |= BigInt(o.allow);
+      deny |= BigInt(o.deny);
+    }
+  }
+  p = (p & ~deny) | allow;
+  const mine = ow.find((o) => o.type === 1 && o.id === state.me.id);
+  if (mine) p = (p & ~BigInt(mine.deny)) | BigInt(mine.allow);
+  return p;
+}
+
+/* ---------------- rendering: guild rail ---------------- */
+
+function renderGuilds() {
+  const rail = $("#guilds");
+  const dmUnread = [...state.dms.keys()].reduce((n, id) => n + (state.unread.get(id) || 0), 0);
+  fill(
+    rail,
+    h(
+      "button",
+      { class: `guild-icon ${state.current.guildId === null ? "active" : ""}`, title: "私人訊息", onclick: () => selectGuild(null) },
+      "💬",
+      dmUnread ? h("span", { class: "badge" }, dmUnread) : null,
+    ),
+    h("div", { class: "guild-sep" }),
+    [...state.guilds.values()]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((g) => {
+        const unread = [...g.channels.keys()].some((id) => state.unread.get(id));
+        const icon = guildIconUrl(g);
+        return h(
+          "button",
+          {
+            class: `guild-icon ${state.current.guildId === g.id ? "active" : ""} ${unread ? "unread" : ""}`,
+            title: g.name,
+            onclick: () => selectGuild(g.id),
+          },
+          icon ? h("img", { src: icon, alt: g.name }) : acronym(g.name),
+        );
+      }),
+    h("div", { class: "guild-sep" }),
+    h("button", { class: "guild-icon", title: "邀請機器人加入伺服器", onclick: openInvite, style: "color: var(--online); font-size: 22px" }, "＋"),
+  );
+}
+
+/* ---------------- rendering: sidebar ---------------- */
+
+function renderSidebar() {
+  renderSidebarHeader();
+  const body = $("#sidebar-body");
+  const { guildId } = state.current;
+  if (!guildId) return renderDmList(body);
+
+  const g = state.guilds.get(guildId);
+  if (!g) return fill(body);
+
+  const channels = [...g.channels.values()].filter((c) => c.type !== CHANNEL.CATEGORY && channelPermissions(g, c) & PERM.VIEW_CHANNEL);
+  const categories = [...g.channels.values()].filter((c) => c.type === CHANNEL.CATEGORY).sort((a, b) => a.position - b.position);
+  const sortCh = (a, b) =>
+    (a.type === CHANNEL.VOICE || a.type === CHANNEL.STAGE) - (b.type === CHANNEL.VOICE || b.type === CHANNEL.STAGE) || a.position - b.position;
+
+  const sections = [{ cat: null, list: channels.filter((c) => !c.parent_id).sort(sortCh) }];
+  for (const cat of categories) sections.push({ cat, list: channels.filter((c) => c.parent_id === cat.id).sort(sortCh) });
+
+  fill(
+    body,
+    ...sections.filter((s) => s.list.length).map((s) => [s.cat ? h("div", { class: "category" }, s.cat.name) : null, s.list.map((c) => channelRow(g, c))]),
+  );
+}
+
+function channelRow(g, c) {
+  const isText = TEXT_TYPES.includes(c.type);
+  const icon = { [CHANNEL.VOICE]: "🔊", [CHANNEL.STAGE]: "🎙️", [CHANNEL.ANNOUNCEMENT]: "📢", [CHANNEL.FORUM]: "🗂️" }[c.type] || "#";
+  const unread = state.unread.get(c.id);
+  return h(
+    "div",
+    {
+      class: `channel ${state.current.channelId === c.id ? "active" : ""} ${unread ? "unread" : ""} ${isText ? "" : "disabled"}`,
+      title: isText ? c.topic || c.name : "此頻道類型不支援文字聊天",
+      onclick: isText ? () => selectChannel(c.id) : null,
+    },
+    h("span", {}, icon),
+    h("span", { class: "name" }, c.name),
+    unread ? h("span", { class: "pill" }, unread) : null,
+  );
+}
+
+function renderDmList(body) {
+  const dms = [...state.dms.values()].sort((a, b) => (BigInt(b.last || b.id) > BigInt(a.last || a.id) ? 1 : -1));
+  const input = h("input", { type: "text", placeholder: "使用者 ID", inputmode: "numeric" });
+  const start = () => {
+    const id = input.value.trim();
+    if (!/^\d{15,22}$/.test(id)) return toast("請輸入正確的使用者 ID（數字）", "warn");
+    openDm(id);
+  };
+  input.addEventListener("keydown", (e) => e.key === "Enter" && start());
+
+  fill(
+    body,
+    h(
+      "div",
+      { class: "home-tools" },
+      h("div", { class: "dm-new" }, input, h("button", { class: "btn primary", onclick: start }, "開始私訊")),
+      h("div", { class: "muted small" }, "提示：在成員列表或訊息上點選使用者，也可以直接私訊。"),
+    ),
+    h("div", { class: "category" }, `私人訊息 — ${dms.length}`),
+    dms.length
+      ? dms.map((dm) => {
+          const u = state.users.get(dm.recipient.id) || dm.recipient;
+          const unread = state.unread.get(dm.id);
+          return h(
+            "div",
+            {
+              class: `channel ${state.current.channelId === dm.id ? "active" : ""} ${unread ? "unread" : ""}`,
+              onclick: () => selectChannel(dm.id),
+            },
+            avatarEl(avatarUrl(u), statusOf(u.id), "sm"),
+            h("span", { class: "name" }, displayName(u)),
+            unread ? h("span", { class: "pill" }, unread) : null,
+            h(
+              "button",
+              {
+                class: "icon-btn",
+                title: "從列表移除",
+                onclick: (e) => {
+                  e.stopPropagation();
+                  state.dms.delete(dm.id);
+                  persistDms();
+                  if (state.current.channelId === dm.id) selectChannel(null);
+                  renderSidebar();
+                },
+              },
+              "×",
+            ),
+          );
+        })
+      : h("div", { class: "muted small", style: "padding: 8px" }, "尚無私訊。別人私訊機器人時會自動出現在這裡。"),
+  );
+}
+
+function renderSidebarHeader() {
+  const el = $("#sidebar-header");
+  const g = state.guilds.get(state.current.guildId);
+  if (!g) {
+    el.className = "sidebar-header";
+    return fill(el, "私人訊息");
+  }
+  const online = onlineCount(g);
+  el.className = "sidebar-header clickable";
+  el.onclick = () => openGuildInfo(g.id);
+  fill(
+    el,
+    h("div", {}, g.name, " ▾"),
+    h(
+      "div",
+      { class: "counts" },
+      h("span", {}, "👥 ", (g.member_count ?? "?").toLocaleString(), " 位成員"),
+      online != null ? h("span", {}, h("span", { style: "color: var(--online)" }, "●"), " ", online.toLocaleString(), " 在線") : null,
+    ),
+  );
+}
+
+function onlineCount(g) {
+  // Exact when we hold every member's presence; otherwise Discord's approximate count.
+  if (g.membersComplete && state.intents & INTENTS.GUILD_PRESENCES) {
+    let n = 0;
+    for (const p of g.presences.values()) if (p.status && p.status !== "offline") n++;
+    return n;
+  }
+  return g.approximate_presence_count ?? null;
+}
+
+async function fetchGuildCounts(guildId) {
+  try {
+    const info = await api("GET", `/guilds/${guildId}?with_counts=true`);
+    const g = state.guilds.get(guildId);
+    if (!g) return;
+    g.approximate_presence_count = info.approximate_presence_count;
+    g.approximate_member_count = info.approximate_member_count;
+    if (state.current.guildId === guildId) renderSidebarHeader();
+  } catch {
+    /* non-fatal */
+  }
+}
+
+/* ---------------- rendering: user panel / presence ---------------- */
+
+function renderUserPanel() {
+  const me = state.me;
+  if (!me) return;
+  const connected = state.gateway?.connected;
+  const status = connected ? state.presence.status : "offline";
+  fill(
+    $("#userpanel"),
+    h(
+      "div",
+      { class: "me", title: "切換狀態", onclick: (e) => openStatusMenu(e.currentTarget) },
+      avatarEl(avatarUrl(me), status, "sm"),
+      h(
+        "div",
+        { class: "names" },
+        h("div", { class: "u" }, me.global_name || me.username),
+        h("div", { class: "s" }, connected ? state.presence.custom || STATUS_LABEL[status] : "已下線"),
+      ),
+    ),
+    h("button", { class: "icon-btn", title: "個人資料設定", onclick: openProfileEditor }, "⚙️"),
+    h("button", { class: "icon-btn", title: "登出", onclick: logout }, "⏻"),
+  );
+}
+
+function openStatusMenu(anchor) {
+  const connected = state.gateway?.connected;
+  const set = (status) => {
+    state.presence.status = status;
+    saveJSON("calou.presence", state.presence);
+    if (state.gateway.connected) state.gateway.updatePresence();
+    else state.gateway.connect();
+    closePopover();
+    renderUserPanel();
+    renderMembers();
+  };
+  const customInput = h("input", { type: "text", placeholder: "自訂狀態（例如：值班中 🛠️）", value: state.presence.custom, maxlength: 128 });
+  const applyCustom = () => {
+    state.presence.custom = customInput.value.trim();
+    saveJSON("calou.presence", state.presence);
+    state.gateway.updatePresence();
+    closePopover();
+    renderUserPanel();
+    renderMembers();
+    toast("已更新自訂狀態");
+  };
+  customInput.addEventListener("keydown", (e) => e.key === "Enter" && applyCustom());
+
+  const menu = h(
+    "div",
+    { class: "popover" },
+    ["online", "idle", "dnd", "invisible"].map((s) =>
+      h(
+        "div",
+        { class: "menu-item", onclick: () => set(s) },
+        h("span", { class: `dot ${s}` }),
+        STATUS_LABEL[s],
+        state.presence.status === s && connected ? " ✓" : "",
+      ),
+    ),
+    h("div", { class: "menu-sep" }),
+    h(
+      "div",
+      { style: "padding: 4px" },
+      customInput,
+      h("button", { class: "btn primary", style: "width:100%; margin-top:6px", onclick: applyCustom }, "設定自訂狀態"),
+    ),
+    h("div", { class: "menu-sep" }),
+    connected
+      ? h(
+          "div",
+          {
+            class: "menu-item",
+            onclick: () => {
+              state.gateway.disconnect();
+              closePopover();
+            },
+          },
+          "🔌 中斷連線（完全下線）",
+        )
+      : h(
+          "div",
+          {
+            class: "menu-item",
+            onclick: () => {
+              state.gateway.connect();
+              closePopover();
+            },
+          },
+          "⚡ 重新上線",
+        ),
+  );
+  showPopover(menu, anchor, "above");
+}
+
+function setConnState(s) {
+  const el = $("#conn-state");
+  const label = { connecting: "連線中…", connected: "● Gateway 已連線", reconnecting: "重新連線中…", offline: "○ 已下線" }[s];
+  el.textContent = label;
+  el.className = `conn-state ${s === "connected" ? "ok" : s === "offline" ? "bad" : ""}`;
+  renderUserPanel();
+  renderMembers();
+}
+
+/* ---------------- rendering: members ---------------- */
+
+function renderMembers() {
+  const panel = $("#members");
+  const g = state.guilds.get(state.current.guildId);
+  if (!g) return fill(panel);
+
+  const items = [...g.members.values()].map((m) => ({ m, u: state.users.get(m.user.id) || m.user, status: statusOf(m.user.id, g.id) }));
+  const online = items.filter((x) => x.status !== "offline");
+  const offline = items.filter((x) => x.status === "offline");
+  const byName = (a, b) => displayName(a.u, g.id).localeCompare(displayName(b.u, g.id));
+  online.sort(byName);
+  offline.sort(byName);
+
+  const LIMIT = 500;
+  const row = ({ m, u, status }) =>
+    h(
+      "div",
+      { class: `member ${status === "offline" ? "offline" : ""}`, onclick: (e) => openProfile(u.id, g.id, e.currentTarget) },
+      avatarEl(memberAvatarUrl(g.id, m, u), status, "sm"),
+      h(
+        "div",
+        { class: "info" },
+        h(
+          "div",
+          { class: "mname", style: roleColor(g.id, m) ? `color:${roleColor(g.id, m)}` : "" },
+          displayName(u, g.id),
+          u.bot
+            ? h("span", { class: "tag", style: "margin-left:4px;font-size:10px;background:var(--accent);color:#fff;padding:0 4px;border-radius:3px" }, "BOT")
+            : null,
+        ),
+        customStatusOf(u.id, g.id) ? h("div", { class: "mstatus" }, customStatusOf(u.id, g.id)) : null,
+      ),
+    );
+
+  const hint = !(state.intents & INTENTS.GUILD_MEMBERS)
+    ? h("div", { class: "muted small", style: "padding: 8px" }, "未開啟 Server Members Intent，只能顯示部分成員。")
+    : !g.membersComplete
+      ? h("div", { class: "muted small", style: "padding: 8px" }, "載入成員中…")
+      : null;
+
+  fill(
+    panel,
+    hint,
+    online.length ? h("div", { class: "group" }, `在線 — ${online.length}`) : null,
+    online.slice(0, LIMIT).map(row),
+    offline.length ? h("div", { class: "group" }, `離線 — ${offline.length}`) : null,
+    offline.slice(0, Math.max(0, LIMIT - online.length)).map(row),
+    items.length > LIMIT ? h("div", { class: "muted small", style: "padding: 8px" }, `僅顯示前 ${LIMIT} 位`) : null,
+  );
+}
+
+/* ---------------- selection ---------------- */
+
+function selectGuild(guildId) {
+  state.current.guildId = guildId;
+  state.current.channelId = null;
+  const app = $("#app");
+  app.classList.toggle("no-members", !guildId);
+
+  if (guildId) {
+    const g = state.guilds.get(guildId);
+    fetchGuildCounts(guildId);
+    requestMembersOnce(guildId);
+    // open the first readable text channel
+    const first =
+      g &&
+      [...g.channels.values()]
+        .filter((c) => TEXT_TYPES.includes(c.type) && channelPermissions(g, c) & PERM.VIEW_CHANNEL)
+        .sort((a, b) => a.position - b.position)[0];
+    renderGuilds();
+    renderSidebar();
+    renderMembers();
+    selectChannel(first?.id || null);
+  } else {
+    renderGuilds();
+    renderSidebar();
+    renderMembers();
+    selectChannel(null);
+  }
+}
+
+function requestMembersOnce(guildId) {
+  if (!(state.intents & INTENTS.GUILD_MEMBERS) || !state.gateway?.connected || state.membersRequested.has(guildId)) return;
+  state.membersRequested.add(guildId);
+  state.gateway.requestMembers(guildId);
+}
+
+function currentChannel() {
+  const { guildId, channelId } = state.current;
+  if (!channelId) return null;
+  if (guildId) return state.guilds.get(guildId)?.channels.get(channelId) || null;
+  const dm = state.dms.get(channelId);
+  return dm ? { id: dm.id, type: CHANNEL.DM, recipient: dm.recipient } : null;
+}
+
+async function selectChannel(channelId) {
+  state.current.channelId = channelId;
+  state.unread.delete(channelId);
+  $("#app").classList.remove("show-nav");
+  state.pendingFiles = [];
+  renderFiles();
+  renderGuilds();
+  renderSidebar();
+  renderChatHeader();
+  renderTyping();
+
+  const input = $("#message-input");
+  const ch = currentChannel();
+  if (!ch) {
+    input.disabled = true;
+    $("#send-btn").disabled = true;
+    input.placeholder = "選擇一個頻道開始聊天";
+    renderEmpty();
+    return;
+  }
+
+  const g = state.guilds.get(state.current.guildId);
+  const perms = g ? channelPermissions(g, ch) : ALL_PERMS;
+  const canSend = !!(perms & PERM.SEND_MESSAGES);
+  input.disabled = !canSend;
+  $("#send-btn").disabled = !canSend;
+  input.placeholder = canSend ? `傳訊息到 ${ch.type === CHANNEL.DM ? "@" + displayName(ch.recipient) : "#" + ch.name}` : "你沒有在此頻道發言的權限";
+  if (canSend && matchMedia("(min-width: 721px)").matches) input.focus();
+
+  if (!state.messages.has(channelId)) {
+    state.messages.set(channelId, { list: [], hasMore: true, loading: false });
+    fill($("#messages"), h("div", { class: "load-more" }, "載入訊息中…"));
+    if (g && !(perms & PERM.READ_MESSAGE_HISTORY)) {
+      state.messages.get(channelId).hasMore = false;
+    } else {
+      await loadMessages(channelId);
+    }
+  }
+  if (state.current.channelId === channelId) renderMessages(true);
+}
+
+async function loadMessages(channelId, before) {
+  const bucket = state.messages.get(channelId);
+  if (!bucket || bucket.loading || !bucket.hasMore) return 0;
+  bucket.loading = true;
+  try {
+    const q = before ? `&before=${before}` : "";
+    const list = await api("GET", `/channels/${channelId}/messages?limit=50${q}`);
+    list.forEach((m) => cacheUser(m.author));
+    bucket.list = [...list.reverse(), ...bucket.list];
+    bucket.hasMore = list.length === 50;
+    return list.length;
+  } catch (e) {
+    bucket.hasMore = false;
+    toast(`無法載入訊息：${e.message}`, "error");
+    return 0;
+  } finally {
+    bucket.loading = false;
+  }
+}
+
+/* ---------------- rendering: chat ---------------- */
+
+function renderChatHeader() {
+  const ch = currentChannel();
+  const title = $("#chat-title");
+  const topic = $("#chat-topic");
+  if (!ch) {
+    title.textContent = state.current.guildId ? "" : "私人訊息";
+    topic.textContent = "";
+    return;
+  }
+  if (ch.type === CHANNEL.DM) {
+    title.textContent = "@" + displayName(ch.recipient);
+    topic.textContent = ch.recipient.username;
+  } else {
+    title.textContent = "# " + ch.name;
+    topic.textContent = ch.topic || "";
+  }
+}
+
+function renderEmpty() {
+  const isHome = !state.current.guildId;
+  fill(
+    $("#messages"),
+    h(
+      "div",
+      { class: "empty-state" },
+      h("h2", {}, isHome ? "私人訊息" : "沒有可用的文字頻道"),
+      h("p", {}, isHome ? "從左側選擇對話，或輸入使用者 ID 開始新的私訊。" : "機器人在這個伺服器沒有可以查看的文字頻道。"),
+      state.guilds.size === 0
+        ? h(
+            "p",
+            {},
+            "機器人目前不在任何伺服器中。",
+            h("br"),
+            h("button", { class: "btn primary", onclick: openInvite, style: "margin-top: 12px" }, "邀請機器人加入伺服器"),
+          )
+        : null,
+    ),
+  );
+}
+
+function renderMessages(forceBottom = false) {
+  const box = $("#messages");
+  const channelId = state.current.channelId;
+  const bucket = state.messages.get(channelId);
+  if (!bucket) return;
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+  const guildId = state.current.guildId;
+
+  const nodes = [];
+  if (bucket.hasMore) nodes.push(h("div", { class: "load-more" }, bucket.loading ? "載入中…" : "往上捲動載入更早的訊息"));
+  else nodes.push(h("div", { class: "empty-state", style: "margin-top: 24px" }, h("h2", {}, "對話的開頭"), h("p", {}, "這裡是此頻道最早的訊息。")));
+
+  let prev = null;
+  for (const m of bucket.list) {
+    const grouped =
+      prev &&
+      prev.author.id === m.author.id &&
+      !m.referenced_message &&
+      new Date(m.timestamp) - new Date(prev.timestamp) < 7 * 60 * 1000 &&
+      [0, 19].includes(m.type ?? 0);
+    nodes.push(messageEl(m, grouped, guildId));
+    prev = m;
+  }
+  fill(box, ...nodes);
+  if (forceBottom || nearBottom) box.scrollTop = box.scrollHeight;
+}
+
+function messageEl(m, grouped, guildId) {
+  const author = state.users.get(m.author.id) || m.author;
+  const member = guildId ? state.guilds.get(guildId)?.members.get(author.id) : null;
+  const color = roleColor(guildId, member);
+  const mine = author.id === state.me.id;
+  const mentioned = m.mentions?.some((u) => u.id === state.me.id) || m.mention_everyone;
+
+  const contentHtml = renderMarkdown(m.content || "", guildId);
+  const noContent = !m.content && !m.attachments?.length && !m.embeds?.length && !m.sticker_items?.length;
+  const content = h("div", { class: `content ${noContent ? "empty" : ""}`, html: noContent ? "（無法讀取內容 — 需要 Message Content Intent）" : contentHtml });
+  if (m.edited_timestamp) content.append(h("span", { class: "edited" }, " (已編輯)"));
+
+  const showProfile = (e) => openProfile(author.id, guildId, e.currentTarget);
+
+  return h(
+    "div",
+    { class: `msg ${grouped ? "" : "head"} ${m.pending ? "pending" : ""} ${mentioned ? "mentioned" : ""}`, "data-id": m.id },
+    h(
+      "div",
+      { class: "gutter" },
+      grouped
+        ? h("div", { class: "time" }, new Date(m.timestamp).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit" }))
+        : h("img", { class: "avatar", src: memberAvatarUrl(guildId, member, author), alt: "", onclick: showProfile, loading: "lazy" }),
+    ),
+    h(
+      "div",
+      { class: "body" },
+      m.referenced_message
+        ? h(
+            "div",
+            { class: "reply-ref" },
+            "↪ ",
+            h("b", {}, displayName(m.referenced_message.author, guildId)),
+            " ",
+            (m.referenced_message.content || "[附件]").slice(0, 100),
+          )
+        : null,
+      grouped
+        ? null
+        : h(
+            "div",
+            { class: "meta" },
+            h("span", { class: "author", style: color ? `color:${color}` : "", onclick: showProfile }, displayName(author, guildId)),
+            author.bot ? h("span", { class: "tag" }, "BOT") : null,
+            h("span", { class: "ts", title: new Date(m.timestamp).toLocaleString("zh-TW") }, fmtTime(m.timestamp)),
+          ),
+      content,
+      attachmentsEl(m),
+      (m.embeds || []).map(embedEl),
+      (m.sticker_items || []).map((s) =>
+        h("img", { src: `${CDN}/stickers/${s.id}.png?size=160`, alt: s.name, title: s.name, style: "width:160px;height:160px" }),
+      ),
+    ),
+    mine && !m.pending
+      ? h(
+          "div",
+          { class: "actions" },
+          h("button", { class: "icon-btn", title: "編輯", onclick: () => editMessage(m) }, "✏️"),
+          h("button", { class: "icon-btn", title: "刪除", onclick: () => deleteMessage(m) }, "🗑️"),
+        )
+      : null,
+  );
+}
+
+function attachmentsEl(m) {
+  if (!m.attachments?.length) return null;
+  return h(
+    "div",
+    { class: "attachments" },
+    m.attachments.map((a) => {
+      const type = a.content_type || "";
+      if (type.startsWith("image/"))
+        return h("a", { href: a.url, target: "_blank", rel: "noopener noreferrer" }, h("img", { src: a.proxy_url || a.url, alt: a.filename, loading: "lazy" }));
+      if (type.startsWith("video/")) return h("video", { src: a.url, controls: true, preload: "metadata" });
+      return h("a", { class: "file", href: a.url, target: "_blank", rel: "noopener noreferrer" }, "📎 ", a.filename, ` (${(a.size / 1024).toFixed(1)} KB)`);
+    }),
+  );
+}
+
+function embedEl(e) {
+  const color = e.color ? `border-left-color:#${e.color.toString(16).padStart(6, "0")}` : "";
+  const img = e.image?.proxy_url || e.image?.url || (e.type === "image" ? e.thumbnail?.proxy_url || e.thumbnail?.url : null);
+  if (e.type === "image" && img) return h("div", { class: "attachments" }, h("img", { src: img, alt: "", loading: "lazy" }));
+  if (!e.title && !e.description && !img && !e.fields?.length) return null;
+  return h(
+    "div",
+    { class: "embed", style: color },
+    e.author?.name ? h("div", { class: "small" }, e.author.name) : null,
+    e.title ? h("div", { class: "e-title" }, e.url ? h("a", { href: e.url, target: "_blank", rel: "noopener noreferrer" }, e.title) : e.title) : null,
+    e.description ? h("div", { class: "e-desc", html: renderMarkdown(e.description) }) : null,
+    (e.fields || []).map((f) =>
+      h("div", { style: "margin-top:6px" }, h("div", { class: "e-title small" }, f.name), h("div", { class: "e-desc", html: renderMarkdown(f.value) })),
+    ),
+    img ? h("img", { src: img, alt: "", loading: "lazy" }) : null,
+    e.footer?.text ? h("div", { class: "small muted", style: "margin-top:6px" }, e.footer.text) : null,
+  );
+}
+
+function renderMarkdown(text, guildId) {
+  const slots = [];
+  const keep = (html) => `\u0000${slots.push(html) - 1}\u0000`;
+  let s = escapeHtml(text);
+
+  s = s.replace(/```(?:[\w+-]*\n)?([\s\S]*?)```/g, (_, c) => keep(`<pre><code>${c.replace(/^\n|\n$/g, "")}</code></pre>`));
+  s = s.replace(/`([^`\n]+)`/g, (_, c) => keep(`<code>${c}</code>`));
+
+  // links (escaped text: stop before an escaped '>' of <https://...>)
+  s = s.replace(/https?:\/\/[^\s<\u0000]+/g, (url) => {
+    let tail = "";
+    const cut = url.search(/&gt;|&quot;|&#39;/);
+    if (cut >= 0) {
+      tail = url.slice(cut);
+      url = url.slice(0, cut);
+    }
+    return keep(`<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`) + tail;
+  });
+
+  s = s.replace(/&lt;(a?):(\w+):(\d+)&gt;/g, (_, a, name, id) =>
+    keep(`<img class="emoji" src="${CDN}/emojis/${id}.${a ? "gif" : "png"}?size=48" alt=":${name}:" title=":${name}:">`),
+  );
+  s = s.replace(/&lt;@!?(\d+)&gt;/g, (_, id) =>
+    keep(`<span class="mention">@${escapeHtml(displayName(state.users.get(id) || { username: id }, guildId))}</span>`),
+  );
+  s = s.replace(/&lt;@&amp;(\d+)&gt;/g, (_, id) => {
+    const r = guildId && state.guilds.get(guildId)?.roles.get(id);
+    return keep(`<span class="mention">@${escapeHtml(r?.name || "未知身分組")}</span>`);
+  });
+  s = s.replace(/&lt;#(\d+)&gt;/g, (_, id) => {
+    let name = id;
+    for (const g of state.guilds.values()) if (g.channels.has(id)) name = g.channels.get(id).name;
+    return keep(`<span class="mention">#${escapeHtml(name)}</span>`);
+  });
+  s = s.replace(/&lt;t:(\d+)(?::\w)?&gt;/g, (_, t) => keep(`<span class="mention">${new Date(Number(t) * 1000).toLocaleString("zh-TW")}</span>`));
+  s = s.replace(/@(everyone|here)/g, (_, w) => keep(`<span class="mention">@${w}</span>`));
+
+  s = s
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/__([^_]+)__/g, "<u>$1</u>")
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
+    .replace(/~~([^~]+)~~/g, "<s>$1</s>")
+    .replace(/\|\|([^|]+)\|\|/g, '<span class="spoiler" onclick="this.classList.toggle(\'shown\')">$1</span>')
+    .replace(/^&gt; (.*)$/gm, "<blockquote>$1</blockquote>");
+
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => slots[Number(i)]);
+}
+
+function renderTyping() {
+  const el = $("#typing");
+  const map = state.typing.get(state.current.channelId);
+  const names = map ? [...map.keys()].map((id) => displayName(state.users.get(id), state.current.guildId)) : [];
+  el.textContent = names.length === 0 ? "" : names.length > 3 ? "好幾個人正在輸入…" : `${names.join("、")} 正在輸入…`;
+}
+
+/* ---------------- sending / editing ---------------- */
+
+async function sendMessage() {
+  const input = $("#message-input");
+  const content = input.value;
+  const channelId = state.current.channelId;
+  const files = state.pendingFiles;
+  if (!channelId || (!content.trim() && !files.length)) return;
+  if (content.length > 2000) return toast("訊息不能超過 2000 字", "warn");
+
+  const nonce = String(Date.now()) + Math.floor(Math.random() * 1000);
+  const bucket = state.messages.get(channelId);
+  const optimistic = {
+    id: "pending-" + nonce,
+    nonce,
+    pending: true,
+    author: state.me,
+    content,
+    timestamp: new Date().toISOString(),
+    attachments: [],
+    embeds: [],
+    channel_id: channelId,
+  };
+  bucket?.list.push(optimistic);
+  input.value = "";
+  autoGrow();
+  state.pendingFiles = [];
+  renderFiles();
+  renderMessages(true);
+
+  try {
+    let body;
+    const payload = { content, nonce, enforce_nonce: true };
+    if (files.length) {
+      body = new FormData();
+      body.append("payload_json", JSON.stringify({ ...payload, attachments: files.map((f, i) => ({ id: i, filename: f.name })) }));
+      files.forEach((f, i) => body.append(`files[${i}]`, f, f.name));
+    } else body = payload;
+    const msg = await api("POST", `/channels/${channelId}/messages`, body);
+    if (bucket) {
+      const i = bucket.list.indexOf(optimistic);
+      const already = bucket.list.some((m) => m.id === msg.id);
+      if (i >= 0) already ? bucket.list.splice(i, 1) : (bucket.list[i] = msg);
+    }
+  } catch (e) {
+    if (bucket) bucket.list = bucket.list.filter((m) => m !== optimistic);
+    input.value = content;
+    toast(`傳送失敗：${e.message}`, "error");
+  }
+  if (state.current.channelId === channelId) renderMessages(true);
+}
+
+async function deleteMessage(m) {
+  if (!confirm("確定要刪除這則訊息嗎？")) return;
+  try {
+    await api("DELETE", `/channels/${m.channel_id}/messages/${m.id}`);
+  } catch (e) {
+    toast(`刪除失敗：${e.message}`, "error");
+  }
+}
+
+function editMessage(m) {
+  const ta = h("textarea", { maxlength: 2000 }, m.content || "");
+  const close = openModal(
+    h("h2", {}, "編輯訊息"),
+    ta,
+    h(
+      "div",
+      { class: "actions" },
+      h("button", { class: "btn", onclick: () => close() }, "取消"),
+      h(
+        "button",
+        {
+          class: "btn primary",
+          onclick: async () => {
+            try {
+              await api("PATCH", `/channels/${m.channel_id}/messages/${m.id}`, { content: ta.value });
+              close();
+            } catch (e) {
+              toast(`編輯失敗：${e.message}`, "error");
+            }
+          },
+        },
+        "儲存",
+      ),
+    ),
+  );
+  ta.focus();
+}
+
+function renderFiles() {
+  fill(
+    $("#file-list"),
+    ...state.pendingFiles.map((f, i) =>
+      h(
+        "span",
+        { class: "file-chip" },
+        "📎 ",
+        f.name,
+        h(
+          "button",
+          {
+            type: "button",
+            title: "移除",
+            onclick: () => {
+              state.pendingFiles.splice(i, 1);
+              renderFiles();
+            },
+          },
+          "×",
+        ),
+      ),
+    ),
+  );
+}
+
+function autoGrow() {
+  const ta = $("#message-input");
+  ta.style.height = "auto";
+  ta.style.height = Math.min(ta.scrollHeight, 200) + "px";
+}
+
+/* ---------------- popovers / modals ---------------- */
+
+function showPopover(el, anchor, where = "right") {
+  closePopover();
+  const root = $("#popover-root");
+  root.append(el);
+  const r = anchor.getBoundingClientRect();
+  const pw = el.offsetWidth;
+  const ph = el.offsetHeight;
+  let left = where === "above" ? r.left : r.right + 8;
+  let top = where === "above" ? r.top - ph - 8 : r.top;
+  if (left + pw > innerWidth - 8) left = Math.max(8, r.left - pw - 8);
+  if (left < 8) left = 8;
+  top = Math.max(8, Math.min(top, innerHeight - ph - 8));
+  el.style.left = left + "px";
+  el.style.top = top + "px";
+  setTimeout(() => document.addEventListener("mousedown", outsideClose), 0);
+}
+
+function outsideClose(e) {
+  if (!$("#popover-root").contains(e.target)) closePopover();
+}
+
+function closePopover() {
+  fill($("#popover-root"));
+  document.removeEventListener("mousedown", outsideClose);
+}
+
+function openModal(...children) {
+  const backdrop = h("div", { class: "modal-backdrop" }, h("div", { class: "modal", role: "dialog" }, ...children));
+  const close = () => {
+    backdrop.remove();
+    document.removeEventListener("keydown", onKey);
+  };
+  const onKey = (e) => e.key === "Escape" && close();
+  backdrop.addEventListener("mousedown", (e) => e.target === backdrop && close());
+  document.addEventListener("keydown", onKey);
+  $("#modal-root").append(backdrop);
+  return close;
+}
+
+async function openProfile(userId, guildId, anchor) {
+  let user = state.users.get(userId);
+  const g = guildId ? state.guilds.get(guildId) : null;
+  const member = g?.members.get(userId);
+  const status = statusOf(userId, guildId);
+
+  const build = (u) => {
+    const banner = bannerUrl(u);
+    const roles = (member?.roles || [])
+      .map((id) => g.roles.get(id))
+      .filter(Boolean)
+      .sort((a, b) => b.position - a.position);
+    return h(
+      "div",
+      { class: "popover profile-card" },
+      h("div", {
+        class: "banner",
+        style: banner ? `background-image:url('${banner}')` : u.accent_color ? `background:#${u.accent_color.toString(16).padStart(6, "0")}` : "",
+      }),
+      h(
+        "div",
+        { class: "pc-body" },
+        avatarEl(memberAvatarUrl(guildId, member, u, 128), status),
+        h(
+          "h3",
+          {},
+          displayName(u, guildId),
+          u.bot
+            ? h(
+                "span",
+                {
+                  class: "tag",
+                  style: "margin-left:6px;font-size:10px;background:var(--accent);color:#fff;padding:1px 4px;border-radius:3px;vertical-align:middle",
+                },
+                "BOT",
+              )
+            : null,
+        ),
+        h("div", { class: "sub" }, u.username, u.discriminator && u.discriminator !== "0" ? `#${u.discriminator}` : ""),
+        h("div", { class: "sub" }, `${STATUS_LABEL[status]}${customStatusOf(userId, guildId) ? " · " + customStatusOf(userId, guildId) : ""}`),
+        h(
+          "div",
+          { class: "section" },
+          h("b", {}, "使用者 ID"),
+          h("code", { style: "cursor:pointer", title: "點擊複製", onclick: () => navigator.clipboard?.writeText(u.id).then(() => toast("已複製 ID")) }, u.id),
+        ),
+        h("div", { class: "section" }, h("b", {}, "帳號建立於"), snowflakeDate(u.id).toLocaleDateString("zh-TW")),
+        member?.joined_at ? h("div", { class: "section" }, h("b", {}, "加入伺服器於"), new Date(member.joined_at).toLocaleDateString("zh-TW")) : null,
+        roles.length
+          ? h(
+              "div",
+              { class: "section" },
+              h("b", {}, "身分組"),
+              h(
+                "div",
+                { class: "roles" },
+                roles.map((r) =>
+                  h(
+                    "span",
+                    { class: "role" },
+                    h("i", { style: `background:${r.color ? "#" + r.color.toString(16).padStart(6, "0") : "var(--offline)"}` }),
+                    r.name,
+                  ),
+                ),
+              ),
+            )
+          : null,
+        u.id !== state.me.id && !u.bot ? h("button", { class: "btn primary", onclick: () => openDm(u.id) }, "💬 傳送私訊") : null,
+      ),
+    );
+  };
+
+  if (!user) user = { id: userId, username: userId };
+  showPopover(build(user), anchor);
+  // Fetch full user (banner/accent) once.
+  if (!user.fetched) {
+    try {
+      const full = await api("GET", `/users/${userId}`);
+      user = cacheUser({ ...full, fetched: true });
+      if ($("#popover-root .profile-card")) showPopover(build(user), anchor);
+    } catch {
+      /* keep partial */
+    }
+  }
+}
+
+function openInvite() {
+  const id = state.application?.id || state.me?.id;
+  const url = `https://discord.com/oauth2/authorize?client_id=${id}&scope=bot%20applications.commands&permissions=68608`;
+  openModal(
+    h("h2", {}, "邀請機器人加入伺服器"),
+    h("p", { class: "muted" }, "用你的 Discord 帳號開啟此連結，選擇要加入的伺服器（需要「管理伺服器」權限）。預設權限：檢視頻道、傳送訊息、讀取訊息歷史。"),
+    h("input", { type: "text", value: url, readonly: true, onclick: (e) => e.target.select() }),
+    h(
+      "div",
+      { class: "actions" },
+      h("a", { class: "btn primary", href: url, target: "_blank", rel: "noopener noreferrer", style: "text-decoration:none" }, "開啟邀請連結"),
+    ),
+  );
+}
+
+function openGuildInfo(guildId) {
+  const g = state.guilds.get(guildId);
+  if (!g) return;
+  const owner = state.users.get(g.owner_id);
+  const textCount = [...g.channels.values()].filter((c) => TEXT_TYPES.includes(c.type)).length;
+  const voiceCount = [...g.channels.values()].filter((c) => c.type === CHANNEL.VOICE || c.type === CHANNEL.STAGE).length;
+  const icon = guildIconUrl(g, 128);
+  const online = onlineCount(g);
+
+  const close = openModal(
+    h(
+      "div",
+      { class: "row" },
+      icon
+        ? h("img", { class: "preview-avatar", src: icon, alt: "" })
+        : h("div", { class: "preview-avatar", style: "display:grid;place-items:center;font-size:24px;font-weight:700" }, acronym(g.name)),
+      h("div", {}, h("h2", {}, g.name), h("div", { class: "muted small" }, "ID：", g.id)),
+    ),
+    g.description ? h("p", {}, g.description) : null,
+    h(
+      "div",
+      { class: "stat-grid" },
+      h("div", { class: "stat" }, h("b", {}, (g.member_count ?? "?").toLocaleString()), h("span", {}, "成員總數")),
+      h("div", { class: "stat" }, h("b", { style: "color:var(--online)" }, online != null ? online.toLocaleString() : "?"), h("span", {}, "在線人數")),
+      h("div", { class: "stat" }, h("b", {}, textCount), h("span", {}, "文字頻道")),
+      h("div", { class: "stat" }, h("b", {}, voiceCount), h("span", {}, "語音頻道")),
+      h("div", { class: "stat" }, h("b", {}, g.roles.size), h("span", {}, "身分組")),
+      h("div", { class: "stat" }, h("b", { style: "font-size:15px" }, snowflakeDate(g.id).toLocaleDateString("zh-TW")), h("span", {}, "建立日期")),
+    ),
+    h(
+      "p",
+      { class: "muted small" },
+      "擁有者：",
+      owner ? displayName(owner, g.id) : g.owner_id,
+      g.joined_at ? ` · 機器人加入於 ${new Date(g.joined_at).toLocaleDateString("zh-TW")}` : "",
+    ),
+    h(
+      "div",
+      { class: "actions" },
+      h(
+        "button",
+        {
+          class: "btn danger",
+          onclick: async () => {
+            if (!confirm(`確定要讓機器人離開「${g.name}」嗎？`)) return;
+            try {
+              await api("DELETE", `/users/@me/guilds/${g.id}`);
+              close();
+            } catch (e) {
+              toast(`離開失敗：${e.message}`, "error");
+            }
+          },
+        },
+        "離開伺服器",
+      ),
+      h("button", { class: "btn", onclick: () => close() }, "關閉"),
+    ),
+  );
+}
+
+async function openProfileEditor() {
+  const me = state.me;
+  let app = null;
+  try {
+    app = await api("GET", "/applications/@me");
+    state.application = app;
+  } catch (e) {
+    toast(`無法讀取應用程式資料：${e.message}`, "warn");
+  }
+
+  let newAvatar; // undefined = unchanged, null = remove, string = data URI
+  let newBanner;
+  const avatarImg = h("img", { class: "preview-avatar", src: avatarUrl(me, 128), alt: "" });
+  const bannerBox = h("div", { class: "preview-banner", style: bannerUrl(me) ? `background-image:url('${bannerUrl(me)}')` : "" });
+  const nameInput = h("input", { type: "text", value: me.username, maxlength: 32 });
+  const bio = h("textarea", { maxlength: 400, placeholder: "介紹一下這個機器人…（支援 Discord Markdown）" }, app?.description || "");
+  const counter = h("div", { class: "counter" }, `${bio.value.length}/400`);
+  bio.addEventListener("input", () => (counter.textContent = `${bio.value.length}/400`));
+
+  const pick = (onData) => {
+    const fi = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp" });
+    fi.onchange = () => {
+      const f = fi.files[0];
+      if (!f) return;
+      if (f.size > 8 * 1024 * 1024) return toast("圖片不能超過 8MB", "warn");
+      const r = new FileReader();
+      r.onload = () => onData(r.result);
+      r.readAsDataURL(f);
+    };
+    fi.click();
+  };
+
+  const saveBtn = h("button", { class: "btn primary" }, "儲存變更");
+  const close = openModal(
+    h("h2", {}, "個人資料設定"),
+    h("p", { class: "muted small" }, "「自我介紹」就是機器人個人檔案上的 About Me（Developer Portal 中的 Application Description）。"),
+    h("label", {}, "頭像"),
+    h(
+      "div",
+      { class: "row" },
+      avatarImg,
+      h(
+        "button",
+        {
+          class: "btn",
+          onclick: () =>
+            pick((d) => {
+              newAvatar = d;
+              avatarImg.src = d;
+            }),
+        },
+        "上傳頭像",
+      ),
+      h(
+        "button",
+        {
+          class: "btn",
+          onclick: () => {
+            newAvatar = null;
+            avatarImg.src = avatarUrl({ ...me, avatar: null });
+          },
+        },
+        "移除",
+      ),
+    ),
+    h("label", {}, "橫幅"),
+    bannerBox,
+    h(
+      "div",
+      { class: "row", style: "margin-top:8px" },
+      h(
+        "button",
+        {
+          class: "btn",
+          onclick: () =>
+            pick((d) => {
+              newBanner = d;
+              bannerBox.style.backgroundImage = `url('${d}')`;
+            }),
+        },
+        "上傳橫幅",
+      ),
+      h(
+        "button",
+        {
+          class: "btn",
+          onclick: () => {
+            newBanner = null;
+            bannerBox.style.backgroundImage = "";
+          },
+        },
+        "移除",
+      ),
+    ),
+    h("label", {}, "使用者名稱"),
+    nameInput,
+    h("div", { class: "muted small", style: "margin-top:4px" }, "Discord 限制機器人每小時最多改名 2 次。"),
+    h("label", {}, "自我介紹（About Me）"),
+    bio,
+    counter,
+    h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => close() }, "取消"), saveBtn),
+  );
+
+  saveBtn.onclick = async () => {
+    saveBtn.disabled = true;
+    const errors = [];
+    const userPatch = {};
+    if (nameInput.value.trim() && nameInput.value.trim() !== me.username) userPatch.username = nameInput.value.trim();
+    if (newAvatar !== undefined) userPatch.avatar = newAvatar;
+    if (newBanner !== undefined) userPatch.banner = newBanner;
+    if (Object.keys(userPatch).length) {
+      try {
+        state.me = cacheUser(await api("PATCH", "/users/@me", userPatch));
+      } catch (e) {
+        errors.push(`個人檔案：${e.message}`);
+      }
+    }
+    if (app && bio.value !== (app.description || "")) {
+      try {
+        state.application = await api("PATCH", "/applications/@me", { description: bio.value });
+      } catch (e) {
+        errors.push(`自我介紹：${e.message}`);
+      }
+    }
+    saveBtn.disabled = false;
+    renderUserPanel();
+    if (errors.length) errors.forEach((m) => toast(m, "error", 8000));
+    else {
+      toast("已儲存個人資料");
+      close();
+    }
+  };
+}
+
+/* ---------------- login / logout ---------------- */
+
+function storedToken() {
+  try {
+    return sessionStorage.getItem("calou.token") || localStorage.getItem("calou.token");
+  } catch {
+    return null;
+  }
+}
+
+async function login(token, remember) {
+  token = token.trim().replace(/^Bot\s+/i, "");
+  state.token = token;
+  const me = await api("GET", "/users/@me");
+  if (!me.bot) throw new Error("這不是 Bot Token");
+  try {
+    if (remember) localStorage.setItem("calou.token", token);
+    else sessionStorage.setItem("calou.token", token);
+  } catch {
+    /* storage unavailable — stay logged in for this page only */
+  }
+  state.me = cacheUser(me);
+  loadDms();
+
+  $("#login").classList.add("hidden");
+  $("#app").classList.remove("hidden");
+  renderUserPanel();
+  selectGuild(null);
+
+  state.gateway = new Gateway(token, state.intents, {
+    dispatch: onDispatch,
+    state: setConnState,
+    fatal: (code, msg) => {
+      toast(`Gateway 錯誤 ${code}：${msg}`, "error", 10000);
+      if (code === 4004) logout();
+    },
+    intentsReduced: () => {
+      state.intents = state.gateway.intents;
+      toast("此機器人未開啟特權 Intent（Members / Presence / Message Content），已改用受限模式。請到 Developer Portal 開啟以使用完整功能。", "warn", 12000);
+    },
+  });
+  state.gateway.connect();
+
+  if ("Notification" in window && Notification.permission === "default") Notification.requestPermission().catch(() => {});
+}
+
+function logout() {
+  state.gateway?.disconnect();
+  try {
+    sessionStorage.removeItem("calou.token");
+    localStorage.removeItem("calou.token");
+  } catch {
+    /* ignore */
+  }
+  location.reload();
+}
+
+/* ---------------- wiring ---------------- */
+
+$("#login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("#login-btn");
+  btn.disabled = true;
+  $("#login-error").textContent = "";
+  try {
+    await login($("#token-input").value, $("#remember").checked);
+  } catch (err) {
+    state.token = null;
+    $("#login-error").textContent = err.status === 401 ? "Token 無效" : `登入失敗：${err.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("#composer").addEventListener("submit", (e) => {
+  e.preventDefault();
+  sendMessage();
+});
+
+$("#message-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    sendMessage();
+  }
+});
+
+$("#message-input").addEventListener("input", () => {
+  autoGrow();
+  const now = Date.now();
+  const id = state.current.channelId;
+  if (id && now - state.lastTypingSent > 8000) {
+    state.lastTypingSent = now;
+    api("POST", `/channels/${id}/typing`).catch(() => {});
+  }
+});
+
+$("#file-input").addEventListener("change", (e) => {
+  for (const f of e.target.files) {
+    if (f.size > 10 * 1024 * 1024) toast(`${f.name} 超過 10MB 上限`, "warn");
+    else state.pendingFiles.push(f);
+  }
+  e.target.value = "";
+  renderFiles();
+});
+
+$("#messages").addEventListener("scroll", async (e) => {
+  const box = e.currentTarget;
+  if (box.scrollTop > 80) return;
+  const channelId = state.current.channelId;
+  const bucket = state.messages.get(channelId);
+  if (!bucket?.hasMore || bucket.loading || !bucket.list.length) return;
+  const oldest = bucket.list.find((m) => !m.pending);
+  const prevHeight = box.scrollHeight;
+  const n = await loadMessages(channelId, oldest.id);
+  if (state.current.channelId !== channelId) return;
+  renderMessages();
+  if (n) box.scrollTop = box.scrollHeight - prevHeight;
+});
+
+$("#menu-toggle").addEventListener("click", (e) => {
+  e.stopPropagation();
+  $("#app").classList.toggle("show-nav");
+});
+$("#chat").addEventListener("click", () => $("#app").classList.remove("show-nav"));
+$("#members-toggle").addEventListener("click", () => {
+  const app = $("#app");
+  if (matchMedia("(max-width: 1100px)").matches) app.classList.toggle("show-members");
+  else if (state.current.guildId) app.classList.toggle("no-members");
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && state.current.channelId) {
+    state.unread.delete(state.current.channelId);
+    renderGuilds();
+    if (state.messages.has(state.current.channelId)) renderMessages();
+  }
+});
+
+// auto-login
+{
+  const saved = storedToken();
+  if (saved) {
+    $("#token-input").value = saved;
+    let remembered = false;
+    try {
+      remembered = !!localStorage.getItem("calou.token");
+    } catch {
+      /* ignore */
+    }
+    login(saved, remembered).catch((err) => {
+      $("#login-error").textContent = `自動登入失敗：${err.message}`;
+      state.token = null;
+    });
+  }
+}

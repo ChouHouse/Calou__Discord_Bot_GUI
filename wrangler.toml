@@ -1,0 +1,11 @@
+name = "calou-discord-bot-gui"
+main = "src/worker.js"
+compatibility_date = "2025-06-01"
+
+# Static frontend (public/) is served by Workers Static Assets.
+# /api/* and /gateway have no matching asset, so they fall through to the Worker.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/gateway"]
