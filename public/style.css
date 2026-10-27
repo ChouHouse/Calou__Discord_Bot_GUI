@@ -190,7 +190,14 @@ label.check {
 .app {
   display: grid;
   grid-template-columns: 72px 240px 1fr 240px;
+  /* lock the single row to the viewport so long chats scroll inside .messages instead of stretching the page */
+  grid-template-rows: minmax(0, 1fr);
   height: 100%;
+  height: 100dvh;
+  overflow: hidden;
+}
+.app > * {
+  min-height: 0;
 }
 .app.no-members {
   grid-template-columns: 72px 240px 1fr;
@@ -562,6 +569,7 @@ img.avatar {
 }
 .messages {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 16px 0 8px;
   overflow-wrap: anywhere;
@@ -723,6 +731,10 @@ img.avatar {
   height: 22px;
   vertical-align: -5px;
 }
+.attachments img.sized {
+  max-height: none;
+  height: auto;
+}
 .attachments img,
 .attachments video {
   max-width: min(400px, 100%);
@@ -756,6 +768,9 @@ img.avatar {
 .embed .e-desc {
   font-size: 14px;
   white-space: pre-wrap;
+}
+.embed img.sized {
+  height: auto;
 }
 .embed img {
   max-width: 100%;

@@ -1397,7 +1397,11 @@ function attachmentsEl(m) {
     m.attachments.map((a) => {
       const type = a.content_type || "";
       if (type.startsWith("image/"))
-        return h("a", { href: a.url, target: "_blank", rel: "noopener noreferrer" }, h("img", { src: a.proxy_url || a.url, alt: a.filename, loading: "lazy" }));
+        return h(
+          "a",
+          { href: a.url, target: "_blank", rel: "noopener noreferrer" },
+          h("img", { src: a.proxy_url || a.url, alt: a.filename, loading: "lazy", ...imageBox(a) }),
+        );
       if (type.startsWith("video/")) return h("video", { src: a.url, controls: true, preload: "metadata" });
       return h(
         "a",
@@ -1410,10 +1414,18 @@ function attachmentsEl(m) {
   );
 }
 
+// Reserve an image's display size before it loads (max 400x300, keeps aspect ratio) so the chat doesn't jump.
+function imageBox(media) {
+  if (!media?.width || !media?.height) return {};
+  const scale = Math.min(1, 400 / media.width, 300 / media.height);
+  return { class: "sized", style: `width:${Math.round(media.width * scale)}px;aspect-ratio:${media.width}/${media.height}` };
+}
+
 function embedEl(e) {
   const color = e.color ? `border-left-color:#${e.color.toString(16).padStart(6, "0")}` : "";
   const img = e.image?.proxy_url || e.image?.url || (e.type === "image" ? e.thumbnail?.proxy_url || e.thumbnail?.url : null);
-  if (e.type === "image" && img) return h("div", { class: "attachments" }, h("img", { src: img, alt: "", loading: "lazy" }));
+  if (e.type === "image" && img)
+    return h("div", { class: "attachments" }, h("img", { src: img, alt: "", loading: "lazy", ...imageBox(e.image || e.thumbnail) }));
   if (!e.title && !e.description && !img && !e.fields?.length) return null;
   return h(
     "div",
@@ -1424,7 +1436,7 @@ function embedEl(e) {
     (e.fields || []).map((f) =>
       h("div", { style: "margin-top:6px" }, h("div", { class: "e-title small" }, f.name), h("div", { class: "e-desc", html: renderMarkdown(f.value) })),
     ),
-    img ? h("img", { src: img, alt: "", loading: "lazy" }) : null,
+    img ? h("img", { src: img, alt: "", loading: "lazy", ...imageBox(e.image || e.thumbnail) }) : null,
     e.footer?.text ? h("div", { class: "small muted", style: "margin-top:6px" }, e.footer.text) : null,
   );
 }
@@ -2046,6 +2058,21 @@ $("#file-input").addEventListener("change", (e) => {
   e.target.value = "";
   renderFiles();
 });
+
+// Stay pinned to the newest message while images (or other media) finish loading.
+let stickToBottom = true;
+$("#messages").addEventListener("scroll", (e) => {
+  const box = e.currentTarget;
+  stickToBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+});
+$("#messages").addEventListener(
+  "load",
+  (e) => {
+    const box = $("#messages");
+    if (stickToBottom && e.target.tagName === "IMG") box.scrollTop = box.scrollHeight;
+  },
+  true,
+);
 
 $("#messages").addEventListener("scroll", async (e) => {
   const box = e.currentTarget;
