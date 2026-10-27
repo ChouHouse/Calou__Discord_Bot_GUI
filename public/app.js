@@ -515,9 +515,13 @@ function onDispatch(t, d) {
     case "GUILD_ROLE_CREATE":
     case "GUILD_ROLE_UPDATE":
       state.guilds.get(d.guild_id)?.roles.set(d.role.id, d.role);
+      if (state.current.guildId === d.guild_id) renderSidebar();
+      refreshGuildView(d.guild_id);
       break;
     case "GUILD_ROLE_DELETE":
       state.guilds.get(d.guild_id)?.roles.delete(d.role_id);
+      if (state.current.guildId === d.guild_id) renderSidebar();
+      refreshGuildView(d.guild_id);
       break;
 
     case "CHANNEL_CREATE":
@@ -525,7 +529,10 @@ function onDispatch(t, d) {
       if (d.guild_id) {
         state.guilds.get(d.guild_id)?.channels.set(d.id, d);
         if (state.current.guildId === d.guild_id) renderSidebar();
-        if (state.current.channelId === d.id) renderChatHeader();
+        if (state.current.channelId === d.id) {
+          renderChatHeader();
+          renderMembers();
+        }
       } else if (d.type === CHANNEL.DM) {
         addDm(d);
       }
@@ -552,6 +559,7 @@ function onDispatch(t, d) {
       if (!g) break;
       cacheUser(d.user);
       g.members.set(d.user.id, { ...g.members.get(d.user.id), ...d });
+      if (d.user.id === state.me.id && state.current.guildId === d.guild_id) renderSidebar(); // own roles changed: visible channels may differ
       refreshGuildView(d.guild_id);
       break;
     }
@@ -760,11 +768,12 @@ async function openDm(userId) {
 
 /* ---------------- permissions ---------------- */
 
-function channelPermissions(guild, channel) {
-  if (!guild || !state.me) return ALL_PERMS;
-  if (guild.owner_id === state.me.id) return ALL_PERMS;
-  const member = guild.members.get(state.me.id);
-  if (!member) return ALL_PERMS; // unknown — let Discord decide
+// Effective permissions of a member (default: the bot itself) in a guild channel.
+function channelPermissions(guild, channel, userId = state.me?.id) {
+  if (!guild || !userId) return ALL_PERMS;
+  if (guild.owner_id === userId) return ALL_PERMS;
+  const member = guild.members.get(userId);
+  if (!member) return userId === state.me.id ? ALL_PERMS : 0n; // own member unknown — let Discord decide
   let base = BigInt(guild.roles.get(guild.id)?.permissions || 0);
   for (const r of member.roles) base |= BigInt(guild.roles.get(r)?.permissions || 0);
   if (base & PERM.ADMINISTRATOR) return ALL_PERMS;
@@ -782,8 +791,8 @@ function channelPermissions(guild, channel) {
     }
   }
   p = (p & ~deny) | allow;
-  const mine = ow.find((o) => o.type === 1 && o.id === state.me.id);
-  if (mine) p = (p & ~BigInt(mine.deny)) | BigInt(mine.allow);
+  const own = ow.find((o) => o.type === 1 && o.id === userId);
+  if (own) p = (p & ~BigInt(own.deny)) | BigInt(own.allow);
   return p;
 }
 
@@ -1074,14 +1083,35 @@ function renderMembers() {
   const g = state.guilds.get(state.current.guildId);
   if (!g) return fill(panel);
 
-  const items = [...g.members.values()].map((m) => ({ m, u: state.users.get(m.user.id) || m.user, status: statusOf(m.user.id, g.id) }));
-  const online = items.filter((x) => x.status !== "offline");
-  const offline = items.filter((x) => x.status === "offline");
+  // Like Discord: only members who can view the current channel, online ones grouped by their highest hoisted role.
+  const channel = g.channels.get(state.current.channelId);
+  const items = [...g.members.values()]
+    .filter((m) => !channel || channelPermissions(g, channel, m.user.id) & PERM.VIEW_CHANNEL)
+    .map((m) => ({ m, u: state.users.get(m.user.id) || m.user, status: statusOf(m.user.id, g.id) }));
   const byName = (a, b) => displayName(a.u, g.id).localeCompare(displayName(b.u, g.id));
-  online.sort(byName);
-  offline.sort(byName);
+
+  const groups = new Map(); // role id (or "online"/"offline") -> { name, position, list }
+  for (const x of items) {
+    let key = "offline";
+    let name = "離線";
+    let position = -Infinity;
+    if (x.status !== "offline") {
+      const hoisted = (x.m.roles || [])
+        .map((id) => g.roles.get(id))
+        .filter((r) => r?.hoist)
+        .sort((a, b) => b.position - a.position)[0];
+      key = hoisted ? hoisted.id : "online";
+      name = hoisted ? hoisted.name : "在線";
+      position = hoisted ? hoisted.position : -1;
+    }
+    if (!groups.has(key)) groups.set(key, { name, position, list: [] });
+    groups.get(key).list.push(x);
+  }
+  const sections = [...groups.values()].sort((a, b) => b.position - a.position);
+  sections.forEach((sec) => sec.list.sort(byName));
 
   const LIMIT = 500;
+  let budget = LIMIT;
   const row = ({ m, u, status }) =>
     h(
       "div",
@@ -1111,10 +1141,11 @@ function renderMembers() {
   fill(
     panel,
     hint,
-    online.length ? h("div", { class: "group" }, `在線 — ${online.length}`) : null,
-    online.slice(0, LIMIT).map(row),
-    offline.length ? h("div", { class: "group" }, `離線 — ${offline.length}`) : null,
-    offline.slice(0, Math.max(0, LIMIT - online.length)).map(row),
+    sections.map((sec) => {
+      const shown = sec.list.slice(0, budget);
+      budget -= shown.length;
+      return shown.length ? [h("div", { class: "group" }, `${sec.name} — ${sec.list.length}`), shown.map(row)] : null;
+    }),
     items.length > LIMIT ? h("div", { class: "muted small", style: "padding: 8px" }, `僅顯示前 ${LIMIT} 位`) : null,
   );
 }
@@ -1173,6 +1204,7 @@ async function selectChannel(channelId) {
   renderSidebar();
   renderChatHeader();
   renderTyping();
+  renderMembers();
 
   const input = $("#message-input");
   const ch = currentChannel();
