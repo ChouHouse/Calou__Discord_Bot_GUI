@@ -33,6 +33,40 @@ const TEXT_TYPES = [CHANNEL.TEXT, CHANNEL.ANNOUNCEMENT];
 
 const STATUS_LABEL = { online: "線上", idle: "閒置", dnd: "請勿打擾", invisible: "隱形", offline: "離線" };
 
+/* ---------------- icons (Lucide, ISC license) ---------------- */
+
+const ICONS = {
+  settings:
+    '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>',
+  message: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  hash: '<line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/>',
+  voice: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>',
+  stage: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>',
+  announcement: '<path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/>',
+  forum: '<path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+  users:
+    '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  pencil: '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>',
+  trash:
+    '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
+  paperclip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+  power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
+  unplug:
+    '<path d="m19 5 3-3"/><path d="m2 22 3-3"/><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"/><path d="M7.5 13.5 10 11"/><path d="M10.5 16.5 13 14"/><path d="m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z"/>',
+  reply: '<polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+};
+
+function icon(name, size = 20) {
+  const t = document.createElement("template");
+  t.innerHTML = `<svg class="i" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+  return t.content.firstChild;
+}
+
 /* ---------------- state ---------------- */
 
 const state = {
@@ -657,7 +691,7 @@ function onMessageCreate(m) {
 }
 
 function notify(m) {
-  toast(`💬 ${displayName(m.author)}：${(m.content || "[附件]").slice(0, 80)}`);
+  toast(`${displayName(m.author)}：${(m.content || "[附件]").slice(0, 80)}`);
   if ("Notification" in window && Notification.permission === "granted" && document.visibilityState !== "visible") {
     new Notification(displayName(m.author), { body: m.content || "[附件]", icon: avatarUrl(m.author) });
   }
@@ -763,7 +797,7 @@ function renderGuilds() {
     h(
       "button",
       { class: `guild-icon ${state.current.guildId === null ? "active" : ""}`, title: "私人訊息", onclick: () => selectGuild(null) },
-      "💬",
+      icon("message", 24),
       dmUnread ? h("span", { class: "badge" }, dmUnread) : null,
     ),
     h("div", { class: "guild-sep" }),
@@ -783,7 +817,7 @@ function renderGuilds() {
         );
       }),
     h("div", { class: "guild-sep" }),
-    h("button", { class: "guild-icon", title: "邀請機器人加入伺服器", onclick: openInvite, style: "color: var(--online); font-size: 22px" }, "＋"),
+    h("button", { class: "guild-icon invite", title: "邀請機器人加入伺服器", onclick: openInvite }, icon("plus", 24)),
   );
 }
 
@@ -814,7 +848,7 @@ function renderSidebar() {
 
 function channelRow(g, c) {
   const isText = TEXT_TYPES.includes(c.type);
-  const icon = { [CHANNEL.VOICE]: "🔊", [CHANNEL.STAGE]: "🎙️", [CHANNEL.ANNOUNCEMENT]: "📢", [CHANNEL.FORUM]: "🗂️" }[c.type] || "#";
+  const iconName = { [CHANNEL.VOICE]: "voice", [CHANNEL.STAGE]: "stage", [CHANNEL.ANNOUNCEMENT]: "announcement", [CHANNEL.FORUM]: "forum" }[c.type] || "hash";
   const unread = state.unread.get(c.id);
   return h(
     "div",
@@ -823,7 +857,7 @@ function channelRow(g, c) {
       title: isText ? c.topic || c.name : "此頻道類型不支援文字聊天",
       onclick: isText ? () => selectChannel(c.id) : null,
     },
-    h("span", {}, icon),
+    icon(iconName, 18),
     h("span", { class: "name" }, c.name),
     unread ? h("span", { class: "pill" }, unread) : null,
   );
@@ -874,7 +908,7 @@ function renderDmList(body) {
                   renderSidebar();
                 },
               },
-              "×",
+              icon("x", 16),
             ),
           );
         })
@@ -894,12 +928,12 @@ function renderSidebarHeader() {
   el.onclick = () => openGuildInfo(g.id);
   fill(
     el,
-    h("div", {}, g.name, " ▾"),
+    h("div", { class: "guild-name" }, h("span", {}, g.name), icon("chevron", 18)),
     h(
       "div",
       { class: "counts" },
-      h("span", {}, "👥 ", (g.member_count ?? "?").toLocaleString(), " 位成員"),
-      online != null ? h("span", {}, h("span", { style: "color: var(--online)" }, "●"), " ", online.toLocaleString(), " 在線") : null,
+      h("span", {}, icon("users", 14), (g.member_count ?? "?").toLocaleString(), " 位成員"),
+      online != null ? h("span", {}, h("i", { class: "status-dot online" }), online.toLocaleString(), " 在線") : null,
     ),
   );
 }
@@ -947,8 +981,8 @@ function renderUserPanel() {
         h("div", { class: "s" }, connected ? state.presence.custom || STATUS_LABEL[status] : "已下線"),
       ),
     ),
-    h("button", { class: "icon-btn", title: "個人資料設定", onclick: openProfileEditor }, "⚙️"),
-    h("button", { class: "icon-btn", title: "登出", onclick: logout }, "⏻"),
+    h("button", { class: "icon-btn", title: "個人資料設定", onclick: openProfileEditor }, icon("settings")),
+    h("button", { class: "icon-btn", title: "登出", onclick: logout }, icon("logout")),
   );
 }
 
@@ -963,7 +997,7 @@ function openStatusMenu(anchor) {
     renderUserPanel();
     renderMembers();
   };
-  const customInput = h("input", { type: "text", placeholder: "自訂狀態（例如：值班中 🛠️）", value: state.presence.custom, maxlength: 128 });
+  const customInput = h("input", { type: "text", placeholder: "自訂狀態（例如：值班中）", value: state.presence.custom, maxlength: 128 });
   const applyCustom = () => {
     state.presence.custom = customInput.value.trim();
     saveJSON("calou.presence", state.presence);
@@ -984,7 +1018,7 @@ function openStatusMenu(anchor) {
         { class: "menu-item", onclick: () => set(s) },
         h("span", { class: `dot ${s}` }),
         STATUS_LABEL[s],
-        state.presence.status === s && connected ? " ✓" : "",
+        state.presence.status === s && connected ? icon("check", 16) : null,
       ),
     ),
     h("div", { class: "menu-sep" }),
@@ -1005,7 +1039,8 @@ function openStatusMenu(anchor) {
               closePopover();
             },
           },
-          "🔌 中斷連線（完全下線）",
+          icon("unplug", 16),
+          "中斷連線（完全下線）",
         )
       : h(
           "div",
@@ -1016,7 +1051,8 @@ function openStatusMenu(anchor) {
               closePopover();
             },
           },
-          "⚡ 重新上線",
+          icon("power", 16),
+          "重新上線",
         ),
   );
   showPopover(menu, anchor, "above");
@@ -1024,8 +1060,8 @@ function openStatusMenu(anchor) {
 
 function setConnState(s) {
   const el = $("#conn-state");
-  const label = { connecting: "連線中…", connected: "● Gateway 已連線", reconnecting: "重新連線中…", offline: "○ 已下線" }[s];
-  el.textContent = label;
+  const label = { connecting: "連線中…", connected: "Gateway 已連線", reconnecting: "重新連線中…", offline: "已下線" }[s];
+  fill(el, h("i", { class: `status-dot ${s === "connected" ? "online" : "offline"}` }), label);
   el.className = `conn-state ${s === "connected" ? "ok" : s === "offline" ? "bad" : ""}`;
   renderUserPanel();
   renderMembers();
@@ -1288,7 +1324,7 @@ function messageEl(m, grouped, guildId) {
         ? h(
             "div",
             { class: "reply-ref" },
-            "↪ ",
+            icon("reply", 14),
             h("b", {}, displayName(m.referenced_message.author, guildId)),
             " ",
             (m.referenced_message.content || "[附件]").slice(0, 100),
@@ -1314,8 +1350,8 @@ function messageEl(m, grouped, guildId) {
       ? h(
           "div",
           { class: "actions" },
-          h("button", { class: "icon-btn", title: "編輯", onclick: () => editMessage(m) }, "✏️"),
-          h("button", { class: "icon-btn", title: "刪除", onclick: () => deleteMessage(m) }, "🗑️"),
+          h("button", { class: "icon-btn", title: "編輯", onclick: () => editMessage(m) }, icon("pencil", 16)),
+          h("button", { class: "icon-btn danger", title: "刪除", onclick: () => deleteMessage(m) }, icon("trash", 16)),
         )
       : null,
   );
@@ -1331,7 +1367,13 @@ function attachmentsEl(m) {
       if (type.startsWith("image/"))
         return h("a", { href: a.url, target: "_blank", rel: "noopener noreferrer" }, h("img", { src: a.proxy_url || a.url, alt: a.filename, loading: "lazy" }));
       if (type.startsWith("video/")) return h("video", { src: a.url, controls: true, preload: "metadata" });
-      return h("a", { class: "file", href: a.url, target: "_blank", rel: "noopener noreferrer" }, "📎 ", a.filename, ` (${(a.size / 1024).toFixed(1)} KB)`);
+      return h(
+        "a",
+        { class: "file", href: a.url, target: "_blank", rel: "noopener noreferrer" },
+        icon("paperclip", 16),
+        a.filename,
+        ` (${(a.size / 1024).toFixed(1)} KB)`,
+      );
     }),
   );
 }
@@ -1507,7 +1549,7 @@ function renderFiles() {
       h(
         "span",
         { class: "file-chip" },
-        "📎 ",
+        icon("paperclip", 12),
         f.name,
         h(
           "button",
@@ -1519,7 +1561,7 @@ function renderFiles() {
               renderFiles();
             },
           },
-          "×",
+          icon("x", 12),
         ),
       ),
     ),
@@ -1640,7 +1682,7 @@ async function openProfile(userId, guildId, anchor) {
               ),
             )
           : null,
-        u.id !== state.me.id && !u.bot ? h("button", { class: "btn primary", onclick: () => openDm(u.id) }, "💬 傳送私訊") : null,
+        u.id !== state.me.id && !u.bot ? h("button", { class: "btn primary", onclick: () => openDm(u.id) }, icon("message", 16), "傳送私訊") : null,
       ),
     );
   };
