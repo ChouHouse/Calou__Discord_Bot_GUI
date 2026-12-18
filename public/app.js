@@ -25,11 +25,85 @@ const PERM = {
   KICK_MEMBERS: 1n << 1n,
   BAN_MEMBERS: 1n << 2n,
   ADMINISTRATOR: 1n << 3n,
+  MANAGE_CHANNELS: 1n << 4n,
+  MANAGE_GUILD: 1n << 5n,
+  ADD_REACTIONS: 1n << 6n,
+  VIEW_AUDIT_LOG: 1n << 7n,
   VIEW_CHANNEL: 1n << 10n,
   SEND_MESSAGES: 1n << 11n,
+  MANAGE_MESSAGES: 1n << 13n,
+  EMBED_LINKS: 1n << 14n,
+  ATTACH_FILES: 1n << 15n,
   READ_MESSAGE_HISTORY: 1n << 16n,
+  MENTION_EVERYONE: 1n << 17n,
+  CONNECT: 1n << 20n,
+  SPEAK: 1n << 21n,
+  MUTE_MEMBERS: 1n << 22n,
+  DEAFEN_MEMBERS: 1n << 23n,
+  MOVE_MEMBERS: 1n << 24n,
+  CHANGE_NICKNAME: 1n << 26n,
+  MANAGE_NICKNAMES: 1n << 27n,
+  MANAGE_ROLES: 1n << 28n,
+  MANAGE_WEBHOOKS: 1n << 29n,
+  MANAGE_THREADS: 1n << 34n,
   MODERATE_MEMBERS: 1n << 40n,
 };
+
+const ROLE_PERM_GROUPS = [
+  {
+    title: "一般伺服器權限",
+    items: [
+      [PERM.VIEW_CHANNEL, "檢視頻道"],
+      [PERM.MANAGE_CHANNELS, "管理頻道"],
+      [PERM.MANAGE_ROLES, "管理身分組"],
+      [PERM.MANAGE_GUILD, "管理伺服器"],
+      [PERM.VIEW_AUDIT_LOG, "檢視稽核日誌"],
+      [PERM.MANAGE_WEBHOOKS, "管理 Webhook"],
+      [PERM.ADMINISTRATOR, "管理者（擁有全部權限）"],
+    ],
+  },
+  {
+    title: "成員權限",
+    items: [
+      [PERM.CREATE_INSTANT_INVITE, "建立邀請"],
+      [PERM.CHANGE_NICKNAME, "更改暱稱"],
+      [PERM.MANAGE_NICKNAMES, "管理暱稱"],
+      [PERM.KICK_MEMBERS, "踢出成員"],
+      [PERM.BAN_MEMBERS, "封鎖成員"],
+      [PERM.MODERATE_MEMBERS, "禁言成員"],
+    ],
+  },
+  {
+    title: "文字頻道權限",
+    items: [
+      [PERM.SEND_MESSAGES, "傳送訊息"],
+      [PERM.EMBED_LINKS, "嵌入連結"],
+      [PERM.ATTACH_FILES, "附加檔案"],
+      [PERM.ADD_REACTIONS, "新增反應"],
+      [PERM.MENTION_EVERYONE, "提及 @everyone / @here"],
+      [PERM.MANAGE_MESSAGES, "管理訊息"],
+      [PERM.READ_MESSAGE_HISTORY, "讀取訊息歷史"],
+      [PERM.MANAGE_THREADS, "管理討論串"],
+    ],
+  },
+  {
+    title: "語音頻道權限",
+    items: [
+      [PERM.CONNECT, "連接語音"],
+      [PERM.SPEAK, "語音說話"],
+      [PERM.MUTE_MEMBERS, "將成員靜音"],
+      [PERM.DEAFEN_MEMBERS, "讓成員拒聽"],
+      [PERM.MOVE_MEMBERS, "移動成員"],
+    ],
+  },
+];
+
+const ROLE_PRESET_COLORS = [
+  "#1abc9c", "#2ecc71", "#3498db", "#9b59b6", "#e91e63",
+  "#f1c40f", "#e67e22", "#e74c3c", "#95a5a6", "#607d8b",
+  "#11806a", "#1f8b4c", "#206694", "#71368a", "#ad1457",
+  "#c27c0e", "#a84300", "#992d22", "#979c9f", "#546e7a",
+];
 const ALL_PERMS = (1n << 64n) - 1n;
 
 const CHANNEL = { TEXT: 0, DM: 1, VOICE: 2, GROUP_DM: 3, CATEGORY: 4, ANNOUNCEMENT: 5, STAGE: 13, FORUM: 15 };
@@ -74,6 +148,9 @@ const ICONS = {
   shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
   micOff: '<line x1="2" x2="22" y1="2" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" x2="12" y1="19" y2="22"/>',
   clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  tag: '<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>',
+  arrowUp: '<path d="m18 15-6-6-6 6"/>',
+  arrowDown: '<path d="m6 9 6 6 6-6"/>',
 };
 
 function icon(name, size = 20) {
@@ -817,6 +894,22 @@ function canModerateMember(guild, targetId, permBit) {
     return highestRolePosition(guild, state.me.id) > highestRolePosition(guild, targetId);
   }
   return true; // let Discord enforce hierarchy if member cache is incomplete
+}
+
+function canManageRole(guild, role) {
+  if (!guild || !role) return false;
+  if (!(guildPermissions(guild) & PERM.MANAGE_ROLES)) return false;
+  if (role.id === guild.id) return true; // @everyone permissions can be edited with MANAGE_ROLES
+  if (role.managed) return false;
+  if (guild.owner_id === state.me?.id) return true;
+  if (guild.members.has(state.me?.id)) {
+    return highestRolePosition(guild, state.me.id) > role.position;
+  }
+  return true;
+}
+
+function canAssignRole(guild, role) {
+  return role && role.id !== guild.id && !role.managed && canManageRole(guild, role);
 }
 
 function isTimedOut(member) {
@@ -1902,23 +1995,44 @@ async function openProfile(userId, guildId, anchor) {
               ` 禁言中（${fmtRemaining(member.communication_disabled_until)}）`,
             )
           : null,
-        roles.length
+        roles.length || (g && member && guildPermissions(g) & PERM.MANAGE_ROLES)
           ? h(
               "div",
               { class: "section" },
-              h("b", {}, "身分組"),
               h(
                 "div",
-                { class: "roles" },
-                roles.map((r) =>
-                  h(
-                    "span",
-                    { class: "role" },
-                    h("i", { style: `background:${r.color ? "#" + r.color.toString(16).padStart(6, "0") : "var(--offline)"}` }),
-                    r.name,
-                  ),
-                ),
+                { class: "section-head" },
+                h("b", {}, "身分組"),
+                g && member && guildPermissions(g) & PERM.MANAGE_ROLES
+                  ? h(
+                      "button",
+                      {
+                        class: "icon-btn",
+                        style: "padding:2px 4px",
+                        title: "編輯成員身分組",
+                        onclick: () => {
+                          closePopover();
+                          openMemberRolesModal(g.id, u);
+                        },
+                      },
+                      icon("pencil", 13),
+                    )
+                  : null,
               ),
+              roles.length
+                ? h(
+                    "div",
+                    { class: "roles" },
+                    roles.map((r) =>
+                      h(
+                        "span",
+                        { class: "role" },
+                        h("i", { style: `background:${r.color ? "#" + r.color.toString(16).padStart(6, "0") : "var(--offline)"}` }),
+                        r.name,
+                      ),
+                    ),
+                  )
+                : h("div", { class: "muted small" }, "尚未指派身分組"),
             )
           : null,
         u.id !== state.me.id && !u.bot ? h("button", { class: "btn primary", onclick: () => openDm(u.id) }, icon("message", 16), "傳送私訊") : null,
@@ -2004,7 +2118,7 @@ async function openProfile(userId, guildId, anchor) {
 function openInvite() {
   const id = state.application?.id || state.me?.id;
   const basePerms = 68608n; // VIEW_CHANNEL | SEND_MESSAGES | READ_MESSAGE_HISTORY
-  const modPerms = PERM.CREATE_INSTANT_INVITE | PERM.KICK_MEMBERS | PERM.BAN_MEMBERS | PERM.MODERATE_MEMBERS;
+  const modPerms = PERM.CREATE_INSTANT_INVITE | PERM.KICK_MEMBERS | PERM.BAN_MEMBERS | PERM.MODERATE_MEMBERS | PERM.MANAGE_ROLES;
   const buildUrl = (withMod) =>
     `https://discord.com/oauth2/authorize?client_id=${id}&scope=bot%20applications.commands&permissions=${withMod ? basePerms | modPerms : basePerms}`;
   const urlInput = h("input", { type: "text", value: buildUrl(false), readonly: true, onclick: (e) => e.target.select() });
@@ -2020,7 +2134,7 @@ function openInvite() {
   openModal(
     h("h2", {}, "邀請機器人加入伺服器"),
     h("p", { class: "muted" }, "用你的 Discord 帳號開啟此連結，選擇要加入的伺服器（需要「管理伺服器」權限）。預設權限：檢視頻道、傳送訊息、讀取訊息歷史。"),
-    h("label", { class: "check" }, modCheck, " 額外勾選管理權限（建立邀請、踢出、封鎖、禁言）"),
+    h("label", { class: "check" }, modCheck, " 額外勾選管理權限（建立邀請、踢出、封鎖、禁言、管理身分組）"),
     urlInput,
     h("div", { class: "actions" }, linkBtn),
   );
@@ -2103,6 +2217,20 @@ function openGuildInfo(guildId) {
             },
             icon("micOff", 16),
             "禁言名單",
+          )
+        : null,
+      guildPermissions(g) & PERM.MANAGE_ROLES
+        ? h(
+            "button",
+            {
+              class: "btn",
+              onclick: () => {
+                close();
+                openRolesModal(g.id);
+              },
+            },
+            icon("tag", 16),
+            "管理身分組",
           )
         : null,
     ),
@@ -2599,6 +2727,389 @@ function openCreateInviteModal(guildId, defaultChannelId) {
       toast(`建立邀請連結失敗：${e.message}`, "error");
     } finally {
       createBtn.disabled = false;
+    }
+  };
+}
+
+/* ---------------- role management ---------------- */
+
+function openRolesModal(guildId) {
+  const g = state.guilds.get(guildId);
+  if (!g) return;
+  const filterInput = h("input", { type: "text", placeholder: "搜尋身分組名稱…", oninput: () => renderList() });
+  const countEl = h("div", { class: "muted small" });
+  const listEl = h("div", { class: "role-mgr-list" });
+  const createBtn = h(
+    "button",
+    {
+      class: "btn primary",
+      onclick: () => {
+        close();
+        openRoleEditorModal(guildId, null, () => openRolesModal(guildId));
+      },
+    },
+    icon("plus", 16),
+    "新增身分組",
+  );
+
+  const close = openModal(
+    h("div", { class: "modal-head-row" }, h("h2", {}, `管理身分組 — ${g.name}`), createBtn),
+    filterInput,
+    countEl,
+    listEl,
+    h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => close() }, "關閉")),
+  );
+
+  const moveRole = async (role, delta, allSorted) => {
+    const idx = allSorted.findIndex((r) => r.id === role.id);
+    const swap = allSorted[idx + delta];
+    if (!swap || swap.id === g.id || !canManageRole(g, role) || !canManageRole(g, swap)) return;
+    try {
+      const updated = await api("PATCH", `/guilds/${guildId}/roles`, [
+        { id: role.id, position: swap.position },
+        { id: swap.id, position: role.position },
+      ]);
+      if (Array.isArray(updated)) {
+        for (const r of updated) g.roles.set(r.id, r);
+      }
+      refreshGuildView(guildId);
+      renderList();
+      toast(`已調整「${role.name}」順序`);
+    } catch (e) {
+      toast(`調整順序失敗：${e.message}`, "error");
+    }
+  };
+
+  const renderList = () => {
+    const q = filterInput.value.trim().toLowerCase();
+    const allSorted = [...g.roles.values()].sort((a, b) => b.position - a.position);
+    const filtered = q ? allSorted.filter((r) => r.name.toLowerCase().includes(q) || r.id.includes(q)) : allSorted;
+
+    // Count cached members per role
+    const counts = new Map();
+    for (const m of g.members.values()) {
+      for (const rid of m.roles || []) counts.set(rid, (counts.get(rid) || 0) + 1);
+    }
+
+    countEl.textContent = `共 ${allSorted.length} 個身分組${q ? `，符合篩選 ${filtered.length} 個` : ""}`;
+    if (!filtered.length) {
+      return fill(listEl, h("div", { class: "muted small", style: "padding:12px 0" }, "找不到符合條件的身分組。"));
+    }
+
+    fill(
+      listEl,
+      filtered.map((r) => {
+        const isEveryone = r.id === g.id;
+        const editable = canManageRole(g, r);
+        const colorHex = r.color ? "#" + r.color.toString(16).padStart(6, "0") : null;
+        const idx = allSorted.findIndex((x) => x.id === r.id);
+        const canUp = !q && !isEveryone && editable && idx > 0 && canManageRole(g, allSorted[idx - 1]);
+        const canDown = !q && !isEveryone && editable && idx >= 0 && idx < allSorted.length - 1 && allSorted[idx + 1].id !== g.id && canManageRole(g, allSorted[idx + 1]);
+        const badges = [];
+        if (r.hoist) badges.push("分開顯示");
+        if (r.mentionable) badges.push("可提及");
+        if (r.managed) badges.push("整合管理");
+        if (BigInt(r.permissions || 0) & PERM.ADMINISTRATOR) badges.push("管理者");
+        const memberCnt = isEveryone ? (g.member_count ?? g.members.size) : (counts.get(r.id) || 0);
+
+        return h(
+          "div",
+          { class: `role-mgr-row ${editable ? "" : "locked"}` },
+          h("span", { class: "role-swatch", style: `background:${colorHex || "var(--offline)"}` }),
+          h(
+            "div",
+            { class: "role-mgr-info" },
+            h("div", { class: "role-mgr-name", style: colorHex ? `color:${colorHex}` : "" }, r.name),
+            h(
+              "div",
+              { class: "muted small" },
+              `${memberCnt} 位成員`,
+              badges.length ? ` · ${badges.join(" / ")}` : "",
+              !editable ? " · 權限層級不足" : "",
+            ),
+          ),
+          !isEveryone && editable
+            ? h(
+                "div",
+                { class: "role-order-btns" },
+                h("button", { class: "icon-btn", title: "上移", disabled: !canUp, onclick: () => moveRole(r, -1, allSorted) }, icon("arrowUp", 14)),
+                h("button", { class: "icon-btn", title: "下移", disabled: !canDown, onclick: () => moveRole(r, 1, allSorted) }, icon("arrowDown", 14)),
+              )
+            : null,
+          h(
+            "button",
+            {
+              class: "btn",
+              disabled: !editable,
+              onclick: () => {
+                close();
+                openRoleEditorModal(guildId, r, () => openRolesModal(guildId));
+              },
+            },
+            icon("pencil", 14),
+            "編輯",
+          ),
+        );
+      }),
+    );
+  };
+
+  renderList();
+}
+
+function openRoleEditorModal(guildId, role, onBack) {
+  const g = state.guilds.get(guildId);
+  if (!g) return;
+  const isNew = !role;
+  const isEveryone = !isNew && role.id === g.id;
+  const initColor = role?.color ? "#" + role.color.toString(16).padStart(6, "0") : "";
+  let selectedColor = initColor; // "" = default (0)
+
+  const nameInput = h("input", {
+    type: "text",
+    value: isNew ? "新身分組" : role.name,
+    maxlength: 100,
+    disabled: isEveryone,
+    placeholder: "輸入身分組名稱",
+  });
+  const colorPicker = h("input", { type: "color", class: "color-picker", value: initColor || "#99aab5" });
+  const colorHexInput = h("input", { type: "text", value: initColor, placeholder: "預設（無顏色）", maxlength: 7 });
+  const previewPill = h("span", { class: "role-preview-pill" });
+
+  const updatePreview = () => {
+    const label = nameInput.value.trim() || "身分組預覽";
+    fill(previewPill, h("i", { style: `background:${selectedColor || "var(--offline)"}` }), label);
+    previewPill.style.color = selectedColor || "var(--text-strong)";
+  };
+  const setColor = (hex) => {
+    selectedColor = hex;
+    colorHexInput.value = hex;
+    if (/^#[0-9a-fA-F]{6}$/.test(hex)) colorPicker.value = hex;
+    updatePreview();
+  };
+
+  nameInput.addEventListener("input", updatePreview);
+  colorPicker.addEventListener("input", () => setColor(colorPicker.value.toLowerCase()));
+  colorHexInput.addEventListener("input", () => {
+    const v = colorHexInput.value.trim();
+    if (!v) {
+      selectedColor = "";
+      updatePreview();
+    } else if (/^#?[0-9a-fA-F]{6}$/.test(v)) {
+      const norm = (v.startsWith("#") ? v : "#" + v).toLowerCase();
+      selectedColor = norm;
+      colorPicker.value = norm;
+      updatePreview();
+    }
+  });
+
+  const hoistCheck = h("input", { type: "checkbox", checked: !!role?.hoist, disabled: isEveryone });
+  const mentionCheck = h("input", { type: "checkbox", checked: !!role?.mentionable, disabled: isEveryone });
+
+  let permBits = BigInt(role?.permissions || 0);
+  const permCheckboxes = new Map();
+  const permsSection = h(
+    "div",
+    { class: "perm-groups" },
+    ROLE_PERM_GROUPS.map((grp) =>
+      h(
+        "div",
+        { class: "perm-group" },
+        h("div", { class: "perm-group-title" }, grp.title),
+        h(
+          "div",
+          { class: "perm-grid" },
+          grp.items.map(([bit, label]) => {
+            const cb = h("input", {
+              type: "checkbox",
+              checked: !!(permBits & bit),
+              onchange: () => {
+                if (cb.checked) permBits |= bit;
+                else permBits &= ~bit;
+              },
+            });
+            permCheckboxes.set(bit, cb);
+            return h("label", { class: "check perm-item" }, cb, " ", label);
+          }),
+        ),
+      ),
+    ),
+  );
+
+  const reasonInput = h("input", { type: "text", placeholder: "選填（會記錄在伺服器稽核日誌）", maxlength: 512 });
+  const saveBtn = h("button", { class: "btn primary" }, isNew ? "建立身分組" : "儲存變更");
+
+  updatePreview();
+
+  const close = openModal(
+    h("h2", {}, isNew ? "新增身分組" : `編輯身分組：${role.name}`),
+    h("div", { class: "role-preview-bar" }, "預覽：", previewPill),
+    h("label", {}, "身分組名稱"),
+    nameInput,
+    !isEveryone
+      ? [
+          h("label", {}, "身分組顏色"),
+          h(
+            "div",
+            { class: "color-controls" },
+            colorPicker,
+            colorHexInput,
+            h("button", { class: "btn", type: "button", onclick: () => setColor("") }, "預設顏色"),
+          ),
+          h(
+            "div",
+            { class: "color-swatches" },
+            ROLE_PRESET_COLORS.map((hex) =>
+              h("button", {
+                type: "button",
+                class: "swatch-btn",
+                style: `background:${hex}`,
+                title: hex,
+                onclick: () => setColor(hex),
+              }),
+            ),
+          ),
+          h("label", { class: "check" }, hoistCheck, " 將此身分組成員與其他線上成員分開顯示（Hoist）"),
+          h("label", { class: "check" }, mentionCheck, " 允許任何人 @提及 此身分組"),
+        ]
+      : null,
+    h("label", {}, "權限設定"),
+    permsSection,
+    h("label", {}, "原因（Audit Log）"),
+    reasonInput,
+    h(
+      "div",
+      { class: "actions" },
+      !isNew && !isEveryone
+        ? h(
+            "button",
+            {
+              class: "btn danger",
+              style: "margin-right:auto",
+              onclick: async () => {
+                if (!confirm(`確定要刪除身分組「${role.name}」嗎？此操作無法復原。`)) return;
+                try {
+                  await api("DELETE", `/guilds/${guildId}/roles/${role.id}`, undefined, false, reasonInput.value);
+                  g.roles.delete(role.id);
+                  refreshGuildView(guildId);
+                  toast(`已刪除身分組「${role.name}」`);
+                  close();
+                  if (onBack) onBack();
+                } catch (e) {
+                  toast(`刪除失敗：${e.message}`, "error");
+                }
+              },
+            },
+            icon("trash", 15),
+            "刪除身分組",
+          )
+        : null,
+      h(
+        "button",
+        {
+          class: "btn",
+          onclick: () => {
+            close();
+            if (onBack) onBack();
+          },
+        },
+        "返回",
+      ),
+      saveBtn,
+    ),
+  );
+
+  saveBtn.onclick = async () => {
+    const name = nameInput.value.trim();
+    if (!isEveryone && !name) return toast("請輸入身分組名稱", "warn");
+    const colorInt = selectedColor && /^#[0-9a-fA-F]{6}$/.test(selectedColor) ? parseInt(selectedColor.slice(1), 16) : 0;
+    const payload = isEveryone
+      ? { permissions: permBits.toString() }
+      : {
+          name,
+          color: colorInt,
+          hoist: hoistCheck.checked,
+          mentionable: mentionCheck.checked,
+          permissions: permBits.toString(),
+        };
+
+    saveBtn.disabled = true;
+    try {
+      const saved = isNew
+        ? await api("POST", `/guilds/${guildId}/roles`, payload, false, reasonInput.value)
+        : await api("PATCH", `/guilds/${guildId}/roles/${role.id}`, payload, false, reasonInput.value);
+      if (saved?.id) g.roles.set(saved.id, saved);
+      refreshGuildView(guildId);
+      if (state.current.guildId === guildId) renderSidebar();
+      toast(isNew ? `已建立身分組「${saved.name}」` : `已更新身分組「${saved.name}」`);
+      close();
+      if (onBack) onBack();
+    } catch (e) {
+      toast(`${isNew ? "建立" : "儲存"}身分組失敗：${e.message}`, "error");
+      saveBtn.disabled = false;
+    }
+  };
+  if (!isEveryone) nameInput.focus();
+}
+
+function openMemberRolesModal(guildId, user) {
+  const g = state.guilds.get(guildId);
+  const member = g?.members.get(user.id);
+  if (!g || !member) return;
+  const name = displayName(user, guildId);
+  const currentSet = new Set(member.roles || []);
+  const allRoles = [...g.roles.values()].filter((r) => r.id !== g.id).sort((a, b) => b.position - a.position);
+  const selected = new Set(currentSet);
+  const reasonInput = h("input", { type: "text", placeholder: "選填（會記錄在伺服器稽核日誌）", maxlength: 512 });
+  const saveBtn = h("button", { class: "btn primary" }, "儲存身分組");
+
+  const listEl = h(
+    "div",
+    { class: "ban-list" },
+    allRoles.length
+      ? allRoles.map((r) => {
+          const assignable = canAssignRole(g, r);
+          const colorHex = r.color ? "#" + r.color.toString(16).padStart(6, "0") : null;
+          const cb = h("input", {
+            type: "checkbox",
+            checked: selected.has(r.id),
+            disabled: !assignable,
+            onchange: () => {
+              if (cb.checked) selected.add(r.id);
+              else selected.delete(r.id);
+            },
+          });
+          return h(
+            "label",
+            { class: `check member-role-row ${assignable ? "" : "locked"}` },
+            cb,
+            h("span", { class: "role-swatch", style: `background:${colorHex || "var(--offline)"}` }),
+            h("span", { class: "role-mgr-name", style: colorHex ? `color:${colorHex}` : "" }, r.name),
+            !assignable ? h("span", { class: "muted small", style: "margin-left:auto" }, r.managed ? "整合身分組" : "無法調整") : null,
+          );
+        })
+      : h("div", { class: "muted small", style: "padding:12px 0" }, "此伺服器尚無其他身分組。"),
+  );
+
+  const close = openModal(
+    h("h2", {}, `調整身分組：${name}`),
+    listEl,
+    h("label", {}, "原因（Audit Log）"),
+    reasonInput,
+    h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => close() }, "取消"), saveBtn),
+  );
+
+  saveBtn.onclick = async () => {
+    saveBtn.disabled = true;
+    try {
+      const updated = await api("PATCH", `/guilds/${guildId}/members/${user.id}`, { roles: [...selected] }, false, reasonInput.value);
+      g.members.set(user.id, { ...member, ...updated, roles: updated?.roles ?? [...selected] });
+      refreshGuildView(guildId);
+      toast(`已更新 ${name} 的身分組`);
+      close();
+    } catch (e) {
+      toast(`更新身分組失敗：${e.message}`, "error");
+      saveBtn.disabled = false;
     }
   };
 }
