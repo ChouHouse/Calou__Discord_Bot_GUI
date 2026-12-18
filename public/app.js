@@ -21,6 +21,9 @@ const PRIVILEGED = INTENTS.GUILD_MEMBERS | INTENTS.GUILD_PRESENCES | INTENTS.MES
 const ALL_INTENTS = Object.values(INTENTS).reduce((a, b) => a | b, 0);
 
 const PERM = {
+  CREATE_INSTANT_INVITE: 1n << 0n,
+  KICK_MEMBERS: 1n << 1n,
+  BAN_MEMBERS: 1n << 2n,
   ADMINISTRATOR: 1n << 3n,
   VIEW_CHANNEL: 1n << 10n,
   SEND_MESSAGES: 1n << 11n,
@@ -63,6 +66,11 @@ const ICONS = {
   arrowRight: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
   poll: '<path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
+  userMinus: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="22" x2="16" y1="11" y2="11"/>',
+  ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
 };
 
 function icon(name, size = 20) {
@@ -243,7 +251,10 @@ function avatarEl(src, status, cls = "") {
 
 const ERROR_TEXT = {
   10003: "找不到頻道",
+  10006: "無效的邀請連結",
+  10007: "找不到此伺服器成員",
   10013: "找不到使用者",
+  10026: "找不到此封鎖紀錄",
   50001: "沒有存取權限（Missing Access）",
   50007: "無法傳送訊息給此使用者（可能關閉了私訊或沒有共同伺服器）",
   50013: "機器人缺少權限（Missing Permissions）",
@@ -251,8 +262,9 @@ const ERROR_TEXT = {
   40001: "未授權",
 };
 
-async function api(method, path, body, retried = false) {
+async function api(method, path, body, retried = false, reason = "") {
   const opts = { method, headers: { Authorization: `Bot ${state.token}` } };
+  if (reason && reason.trim()) opts.headers["X-Audit-Log-Reason"] = encodeURIComponent(reason.trim());
   if (body instanceof FormData) opts.body = body;
   else if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
@@ -262,7 +274,7 @@ async function api(method, path, body, retried = false) {
   if (res.status === 429 && !retried) {
     const j = await res.json().catch(() => ({}));
     await sleep(((j.retry_after ?? Number(res.headers.get("retry-after"))) || 1) * 1000);
-    return api(method, path, body, true);
+    return api(method, path, body, true, reason);
   }
   if (res.status === 204) return null;
   const data = await res.json().catch(() => null);
@@ -772,6 +784,38 @@ async function openDm(userId) {
 
 /* ---------------- permissions ---------------- */
 
+function guildPermissions(guild, userId = state.me?.id) {
+  if (!guild || !userId) return ALL_PERMS;
+  if (guild.owner_id === userId) return ALL_PERMS;
+  const member = guild.members.get(userId);
+  if (!member) return userId === state.me.id ? ALL_PERMS : 0n;
+  let base = BigInt(guild.roles.get(guild.id)?.permissions || 0);
+  for (const r of member.roles || []) base |= BigInt(guild.roles.get(r)?.permissions || 0);
+  if (base & PERM.ADMINISTRATOR) return ALL_PERMS;
+  return base;
+}
+
+function highestRolePosition(guild, userId) {
+  const member = guild?.members.get(userId);
+  if (!member) return -1;
+  let max = -1;
+  for (const id of member.roles || []) {
+    const pos = guild.roles.get(id)?.position ?? -1;
+    if (pos > max) max = pos;
+  }
+  return max;
+}
+
+function canModerateMember(guild, targetId, permBit) {
+  if (!guild || !targetId || targetId === state.me?.id || targetId === guild.owner_id) return false;
+  if (!(guildPermissions(guild) & permBit)) return false;
+  if (guild.owner_id === state.me?.id) return true;
+  if (guild.members.has(state.me?.id) && guild.members.has(targetId)) {
+    return highestRolePosition(guild, state.me.id) > highestRolePosition(guild, targetId);
+  }
+  return true; // let Discord enforce hierarchy if member cache is incomplete
+}
+
 // Effective permissions of a member (default: the bot itself) in a guild channel.
 function channelPermissions(guild, channel, userId = state.me?.id) {
   if (!guild || !userId) return ALL_PERMS;
@@ -863,6 +907,7 @@ function channelRow(g, c) {
   const isText = TEXT_TYPES.includes(c.type);
   const iconName = { [CHANNEL.VOICE]: "voice", [CHANNEL.STAGE]: "stage", [CHANNEL.ANNOUNCEMENT]: "announcement", [CHANNEL.FORUM]: "forum" }[c.type] || "hash";
   const unread = state.unread.get(c.id);
+  const canInvite = !!(channelPermissions(g, c) & PERM.CREATE_INSTANT_INVITE);
   return h(
     "div",
     {
@@ -873,6 +918,20 @@ function channelRow(g, c) {
     icon(iconName, 18),
     h("span", { class: "name" }, c.name),
     unread ? h("span", { class: "pill" }, unread) : null,
+    canInvite
+      ? h(
+          "button",
+          {
+            class: "icon-btn ch-action",
+            title: "建立邀請連結",
+            onclick: (e) => {
+              e.stopPropagation();
+              openCreateInviteModal(g.id, c.id);
+            },
+          },
+          icon("link", 14),
+        )
+      : null,
   );
 }
 
@@ -1836,6 +1895,40 @@ async function openProfile(userId, guildId, anchor) {
             )
           : null,
         u.id !== state.me.id && !u.bot ? h("button", { class: "btn primary", onclick: () => openDm(u.id) }, icon("message", 16), "傳送私訊") : null,
+        g && u.id !== state.me.id && u.id !== g.owner_id
+          ? h(
+              "div",
+              { class: "pc-actions" },
+              member && canModerateMember(g, u.id, PERM.KICK_MEMBERS)
+                ? h(
+                    "button",
+                    {
+                      class: "btn",
+                      onclick: () => {
+                        closePopover();
+                        openKickModal(g.id, u);
+                      },
+                    },
+                    icon("userMinus", 15),
+                    "踢出",
+                  )
+                : null,
+              canModerateMember(g, u.id, PERM.BAN_MEMBERS)
+                ? h(
+                    "button",
+                    {
+                      class: "btn danger",
+                      onclick: () => {
+                        closePopover();
+                        openBanModal(g.id, u);
+                      },
+                    },
+                    icon("ban", 15),
+                    "封鎖",
+                  )
+                : null,
+            )
+          : null,
       ),
     );
   };
@@ -1856,16 +1949,26 @@ async function openProfile(userId, guildId, anchor) {
 
 function openInvite() {
   const id = state.application?.id || state.me?.id;
-  const url = `https://discord.com/oauth2/authorize?client_id=${id}&scope=bot%20applications.commands&permissions=68608`;
+  const basePerms = 68608n; // VIEW_CHANNEL | SEND_MESSAGES | READ_MESSAGE_HISTORY
+  const modPerms = PERM.CREATE_INSTANT_INVITE | PERM.KICK_MEMBERS | PERM.BAN_MEMBERS;
+  const buildUrl = (withMod) =>
+    `https://discord.com/oauth2/authorize?client_id=${id}&scope=bot%20applications.commands&permissions=${withMod ? basePerms | modPerms : basePerms}`;
+  const urlInput = h("input", { type: "text", value: buildUrl(false), readonly: true, onclick: (e) => e.target.select() });
+  const linkBtn = h("a", { class: "btn primary", href: buildUrl(false), target: "_blank", rel: "noopener noreferrer", style: "text-decoration:none" }, "開啟邀請連結");
+  const modCheck = h("input", {
+    type: "checkbox",
+    onchange: () => {
+      const u = buildUrl(modCheck.checked);
+      urlInput.value = u;
+      linkBtn.href = u;
+    },
+  });
   openModal(
     h("h2", {}, "邀請機器人加入伺服器"),
     h("p", { class: "muted" }, "用你的 Discord 帳號開啟此連結，選擇要加入的伺服器（需要「管理伺服器」權限）。預設權限：檢視頻道、傳送訊息、讀取訊息歷史。"),
-    h("input", { type: "text", value: url, readonly: true, onclick: (e) => e.target.select() }),
-    h(
-      "div",
-      { class: "actions" },
-      h("a", { class: "btn primary", href: url, target: "_blank", rel: "noopener noreferrer", style: "text-decoration:none" }, "開啟邀請連結"),
-    ),
+    h("label", { class: "check" }, modCheck, " 額外勾選管理權限（建立邀請、踢出成員、封鎖成員）"),
+    urlInput,
+    h("div", { class: "actions" }, linkBtn),
   );
 }
 
@@ -1907,6 +2010,36 @@ function openGuildInfo(guildId) {
     ),
     h(
       "div",
+      { class: "guild-mod-actions" },
+      h(
+        "button",
+        {
+          class: "btn",
+          onclick: () => {
+            close();
+            openCreateInviteModal(g.id);
+          },
+        },
+        icon("link", 16),
+        "建立邀請連結",
+      ),
+      guildPermissions(g) & PERM.BAN_MEMBERS
+        ? h(
+            "button",
+            {
+              class: "btn",
+              onclick: () => {
+                close();
+                openBansModal(g.id);
+              },
+            },
+            icon("shield", 16),
+            "管理封鎖名單",
+          )
+        : null,
+    ),
+    h(
+      "div",
       { class: "actions" },
       h(
         "button",
@@ -1927,6 +2060,277 @@ function openGuildInfo(guildId) {
       h("button", { class: "btn", onclick: () => close() }, "關閉"),
     ),
   );
+}
+
+/* ---------------- moderation & invites ---------------- */
+
+function openKickModal(guildId, user) {
+  const g = state.guilds.get(guildId);
+  if (!g) return;
+  const name = displayName(user, guildId);
+  const reasonInput = h("input", { type: "text", placeholder: "選填（會記錄在伺服器稽核日誌）", maxlength: 512 });
+  const submitBtn = h("button", { class: "btn danger" }, icon("userMinus", 16), "確認踢出");
+  const close = openModal(
+    h("h2", {}, `踢出成員：${name}`),
+    h("p", { class: "muted small" }, `確定要將 ${name}（ID：${user.id}）從「${g.name}」踢出嗎？對方之後仍可透過邀請連結重新加入。`),
+    h("label", {}, "原因（Audit Log）"),
+    reasonInput,
+    h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => close() }, "取消"), submitBtn),
+  );
+  submitBtn.onclick = async () => {
+    submitBtn.disabled = true;
+    try {
+      await api("DELETE", `/guilds/${guildId}/members/${user.id}`, undefined, false, reasonInput.value);
+      g.members.delete(user.id);
+      g.presences.delete(user.id);
+      refreshGuildView(guildId);
+      toast(`已踢出 ${name}`);
+      close();
+    } catch (e) {
+      toast(`踢出失敗：${e.message}`, "error");
+      submitBtn.disabled = false;
+    }
+  };
+  reasonInput.focus();
+}
+
+function openBanModal(guildId, user, onSuccess) {
+  const g = state.guilds.get(guildId);
+  if (!g) return;
+  const name = user.username ? displayName(user, guildId) : user.id;
+  const delSelect = h(
+    "select",
+    {},
+    h("option", { value: "0" }, "不刪除任何訊息"),
+    h("option", { value: "3600" }, "過去 1 小時"),
+    h("option", { value: "21600" }, "過去 6 小時"),
+    h("option", { value: "43200" }, "過去 12 小時"),
+    h("option", { value: "86400" }, "過去 1 天"),
+    h("option", { value: "259200" }, "過去 3 天"),
+    h("option", { value: "604800" }, "過去 7 天"),
+  );
+  const reasonInput = h("input", { type: "text", placeholder: "選填（會記錄在伺服器稽核日誌）", maxlength: 512 });
+  const submitBtn = h("button", { class: "btn danger" }, icon("ban", 16), "確認封鎖");
+  const close = openModal(
+    h("h2", {}, `封鎖成員：${name}`),
+    h("p", { class: "muted small" }, `確定要將 ${name}（ID：${user.id}）從「${g.name}」封鎖嗎？封鎖後對方將無法再加入此伺服器。`),
+    h("label", {}, "刪除該使用者的歷史訊息"),
+    delSelect,
+    h("label", {}, "原因（Audit Log）"),
+    reasonInput,
+    h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => close() }, "取消"), submitBtn),
+  );
+  submitBtn.onclick = async () => {
+    submitBtn.disabled = true;
+    try {
+      await api(
+        "PUT",
+        `/guilds/${guildId}/bans/${user.id}`,
+        { delete_message_seconds: Number(delSelect.value) },
+        false,
+        reasonInput.value,
+      );
+      g.members.delete(user.id);
+      g.presences.delete(user.id);
+      refreshGuildView(guildId);
+      toast(`已封鎖 ${name}`);
+      close();
+      if (onSuccess) onSuccess();
+    } catch (e) {
+      toast(`封鎖失敗：${e.message}`, "error");
+      submitBtn.disabled = false;
+    }
+  };
+  reasonInput.focus();
+}
+
+async function openBansModal(guildId) {
+  const g = state.guilds.get(guildId);
+  if (!g) return;
+  const listEl = h("div", { class: "ban-list" }, h("div", { class: "muted small", style: "padding:8px 0" }, "載入封鎖名單中…"));
+  const banIdInput = h("input", { type: "text", placeholder: "輸入要封鎖的使用者 ID", inputmode: "numeric" });
+  const banByIdBtn = h("button", { class: "btn danger" }, icon("ban", 15), "封鎖");
+
+  const close = openModal(
+    h("h2", {}, `封鎖名單 — ${g.name}`),
+    h("div", { class: "dm-new" }, banIdInput, banByIdBtn),
+    listEl,
+    h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => close() }, "關閉")),
+  );
+
+  const loadBans = async () => {
+    fill(listEl, h("div", { class: "muted small", style: "padding:8px 0" }, "載入封鎖名單中…"));
+    try {
+      const bans = await api("GET", `/guilds/${guildId}/bans?limit=100`);
+      if (!bans.length) {
+        return fill(listEl, h("div", { class: "muted small", style: "padding:12px 0" }, "目前沒有被封鎖的使用者。"));
+      }
+      fill(
+        listEl,
+        bans.map((b) => {
+          cacheUser(b.user);
+          return h(
+            "div",
+            { class: "ban-row" },
+            avatarEl(avatarUrl(b.user), null, "sm"),
+            h(
+              "div",
+              { class: "ban-info" },
+              h("div", { class: "ban-name" }, displayName(b.user), " ", h("span", { class: "muted small" }, b.user.id)),
+              b.reason ? h("div", { class: "muted small" }, `原因：${b.reason}`) : h("div", { class: "muted small" }, "未填寫原因"),
+            ),
+            h(
+              "button",
+              {
+                class: "btn",
+                onclick: async () => {
+                  if (!confirm(`確定要解除封鎖 ${displayName(b.user)} 嗎？`)) return;
+                  try {
+                    await api("DELETE", `/guilds/${guildId}/bans/${b.user.id}`);
+                    toast(`已解除封鎖 ${displayName(b.user)}`);
+                    loadBans();
+                  } catch (e) {
+                    toast(`解除封鎖失敗：${e.message}`, "error");
+                  }
+                },
+              },
+              "解除封鎖",
+            ),
+          );
+        }),
+      );
+    } catch (e) {
+      fill(listEl, h("div", { class: "error small" }, `無法載入封鎖名單：${e.message}`));
+    }
+  };
+
+  const triggerBanById = () => {
+    const id = banIdInput.value.trim();
+    if (!/^\d{15,22}$/.test(id)) return toast("請輸入正確的使用者 ID（數字）", "warn");
+    const u = state.users.get(id) || { id };
+    close();
+    openBanModal(guildId, u, () => openBansModal(guildId));
+  };
+  banByIdBtn.onclick = triggerBanById;
+  banIdInput.addEventListener("keydown", (e) => e.key === "Enter" && triggerBanById());
+
+  loadBans();
+}
+
+function openCreateInviteModal(guildId, defaultChannelId) {
+  const g = state.guilds.get(guildId);
+  if (!g) return;
+  const invitable = [...g.channels.values()]
+    .filter((c) => c.type !== CHANNEL.CATEGORY && channelPermissions(g, c) & PERM.CREATE_INSTANT_INVITE)
+    .sort((a, b) => a.position - b.position);
+  const allNonCat = [...g.channels.values()].filter((c) => c.type !== CHANNEL.CATEGORY).sort((a, b) => a.position - b.position);
+  const choices = invitable.length ? invitable : allNonCat;
+
+  if (!choices.length) {
+    return toast("這個伺服器沒有可建立邀請連結的頻道", "warn");
+  }
+
+  const chSelect = h(
+    "select",
+    {},
+    choices.map((c) =>
+      h(
+        "option",
+        { value: c.id, selected: c.id === (defaultChannelId || state.current.channelId) },
+        c.type === CHANNEL.VOICE || c.type === CHANNEL.STAGE ? `🔊 ${c.name}` : `# ${c.name}`,
+      ),
+    ),
+  );
+  const maxAgeSelect = h(
+    "select",
+    {},
+    h("option", { value: "1800" }, "30 分鐘"),
+    h("option", { value: "3600" }, "1 小時"),
+    h("option", { value: "21600" }, "6 小時"),
+    h("option", { value: "43200" }, "12 小時"),
+    h("option", { value: "86400" }, "1 天"),
+    h("option", { value: "604800", selected: true }, "7 天"),
+    h("option", { value: "0" }, "永不過期"),
+  );
+  const maxUsesSelect = h(
+    "select",
+    {},
+    h("option", { value: "0", selected: true }, "無限制"),
+    h("option", { value: "1" }, "1 次"),
+    h("option", { value: "5" }, "5 次"),
+    h("option", { value: "10" }, "10 次"),
+    h("option", { value: "25" }, "25 次"),
+    h("option", { value: "50" }, "50 次"),
+    h("option", { value: "100" }, "100 次"),
+  );
+  const tempCheck = h("input", { type: "checkbox" });
+  const uniqueCheck = h("input", { type: "checkbox", checked: true });
+  const reasonInput = h("input", { type: "text", placeholder: "選填（會記錄在伺服器稽核日誌）", maxlength: 512 });
+  const resultEl = h("div", { class: "invite-result hidden" });
+  const createBtn = h("button", { class: "btn primary" }, icon("link", 16), "產生邀請連結");
+
+  const close = openModal(
+    h("h2", {}, `建立邀請連結 — ${g.name}`),
+    h("label", {}, "目標頻道"),
+    chSelect,
+    h(
+      "div",
+      { class: "form-grid" },
+      h("div", {}, h("label", {}, "有效期限"), maxAgeSelect),
+      h("div", {}, h("label", {}, "最大使用次數"), maxUsesSelect),
+    ),
+    h("label", { class: "check" }, tempCheck, " 暫時成員身分（離線且無身分組時自動移出）"),
+    h("label", { class: "check" }, uniqueCheck, " 建立新的不重複連結"),
+    h("label", {}, "原因（Audit Log）"),
+    reasonInput,
+    resultEl,
+    h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => close() }, "關閉"), createBtn),
+  );
+
+  createBtn.onclick = async () => {
+    createBtn.disabled = true;
+    try {
+      const inv = await api(
+        "POST",
+        `/channels/${chSelect.value}/invites`,
+        {
+          max_age: Number(maxAgeSelect.value),
+          max_uses: Number(maxUsesSelect.value),
+          temporary: tempCheck.checked,
+          unique: uniqueCheck.checked,
+        },
+        false,
+        reasonInput.value,
+      );
+      const url = `https://discord.gg/${inv.code}`;
+      const input = h("input", { type: "text", value: url, readonly: true, onclick: (e) => e.target.select() });
+      resultEl.classList.remove("hidden");
+      fill(
+        resultEl,
+        h("label", { style: "margin-top:0" }, "已產生的邀請連結"),
+        h(
+          "div",
+          { class: "invite-copy-row" },
+          input,
+          h(
+            "button",
+            {
+              class: "btn primary",
+              onclick: () => navigator.clipboard?.writeText(url).then(() => toast("已複製邀請連結")),
+            },
+            icon("copy", 15),
+            "複製",
+          ),
+        ),
+        inv.expires_at ? h("div", { class: "muted small", style: "margin-top:6px" }, `到期時間：${fmtTime(inv.expires_at)}`) : null,
+      );
+      toast("已建立邀請連結");
+    } catch (e) {
+      toast(`建立邀請連結失敗：${e.message}`, "error");
+    } finally {
+      createBtn.disabled = false;
+    }
+  };
 }
 
 async function openProfileEditor() {
