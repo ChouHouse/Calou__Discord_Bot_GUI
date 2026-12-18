@@ -881,7 +881,7 @@ function renderGuilds() {
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((g) => {
         const unread = [...g.channels.keys()].some((id) => state.unread.get(id));
-        const icon = guildIconUrl(g);
+        const gIcon = guildIconUrl(g);
         return h(
           "button",
           {
@@ -889,7 +889,7 @@ function renderGuilds() {
             title: g.name,
             onclick: () => selectGuild(g.id),
           },
-          icon ? h("img", { src: icon, alt: g.name }) : acronym(g.name),
+          gIcon ? h("img", { src: gIcon, alt: g.name }) : acronym(g.name),
         );
       }),
     h("div", { class: "guild-sep" }),
@@ -2032,15 +2032,15 @@ function openGuildInfo(guildId) {
   const owner = state.users.get(g.owner_id);
   const textCount = [...g.channels.values()].filter((c) => TEXT_TYPES.includes(c.type)).length;
   const voiceCount = [...g.channels.values()].filter((c) => c.type === CHANNEL.VOICE || c.type === CHANNEL.STAGE).length;
-  const icon = guildIconUrl(g, 128);
+  const gIcon = guildIconUrl(g, 128);
   const online = onlineCount(g);
 
   const close = openModal(
     h(
       "div",
       { class: "row" },
-      icon
-        ? h("img", { class: "preview-avatar", src: icon, alt: "" })
+      gIcon
+        ? h("img", { class: "preview-avatar", src: gIcon, alt: "" })
         : h("div", { class: "preview-avatar", style: "display:grid;place-items:center;font-size:24px;font-weight:700" }, acronym(g.name)),
       h("div", {}, h("h2", {}, g.name), h("div", { class: "muted small" }, "ID：", g.id)),
     ),
