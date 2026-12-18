@@ -28,6 +28,7 @@ const PERM = {
   VIEW_CHANNEL: 1n << 10n,
   SEND_MESSAGES: 1n << 11n,
   READ_MESSAGE_HISTORY: 1n << 16n,
+  MODERATE_MEMBERS: 1n << 40n,
 };
 const ALL_PERMS = (1n << 64n) - 1n;
 
@@ -71,6 +72,8 @@ const ICONS = {
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
   shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
+  micOff: '<line x1="2" x2="22" y1="2" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" x2="12" y1="19" y2="22"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
 };
 
 function icon(name, size = 20) {
@@ -814,6 +817,22 @@ function canModerateMember(guild, targetId, permBit) {
     return highestRolePosition(guild, state.me.id) > highestRolePosition(guild, targetId);
   }
   return true; // let Discord enforce hierarchy if member cache is incomplete
+}
+
+function isTimedOut(member) {
+  if (!member?.communication_disabled_until) return false;
+  return new Date(member.communication_disabled_until).getTime() > Date.now();
+}
+
+function fmtRemaining(iso) {
+  const diff = new Date(iso).getTime() - Date.now();
+  if (diff <= 0) return "已到期";
+  const mins = Math.ceil(diff / 60000);
+  if (mins < 60) return `剩餘 ${mins} 分鐘`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `剩餘 ${hrs} 小時 ${mins % 60} 分`;
+  const days = Math.floor(hrs / 24);
+  return `剩餘 ${days} 天 ${hrs % 24} 小時`;
 }
 
 // Effective permissions of a member (default: the bot itself) in a guild channel.
@@ -1875,6 +1894,14 @@ async function openProfile(userId, guildId, anchor) {
         ),
         h("div", { class: "section" }, h("b", {}, "帳號建立於"), snowflakeDate(u.id).toLocaleDateString("zh-TW")),
         member?.joined_at ? h("div", { class: "section" }, h("b", {}, "加入伺服器於"), new Date(member.joined_at).toLocaleDateString("zh-TW")) : null,
+        isTimedOut(member)
+          ? h(
+              "div",
+              { class: "section timeout-badge" },
+              icon("micOff", 14),
+              ` 禁言中（${fmtRemaining(member.communication_disabled_until)}）`,
+            )
+          : null,
         roles.length
           ? h(
               "div",
@@ -1899,6 +1926,33 @@ async function openProfile(userId, guildId, anchor) {
           ? h(
               "div",
               { class: "pc-actions" },
+              member && canModerateMember(g, u.id, PERM.MODERATE_MEMBERS)
+                ? isTimedOut(member)
+                  ? h(
+                      "button",
+                      {
+                        class: "btn",
+                        onclick: async () => {
+                          closePopover();
+                          await clearTimeoutMember(g.id, u);
+                        },
+                      },
+                      icon("clock", 15),
+                      "解除禁言",
+                    )
+                  : h(
+                      "button",
+                      {
+                        class: "btn",
+                        onclick: () => {
+                          closePopover();
+                          openTimeoutModal(g.id, u);
+                        },
+                      },
+                      icon("micOff", 15),
+                      "禁言",
+                    )
+                : null,
               member && canModerateMember(g, u.id, PERM.KICK_MEMBERS)
                 ? h(
                     "button",
@@ -1950,7 +2004,7 @@ async function openProfile(userId, guildId, anchor) {
 function openInvite() {
   const id = state.application?.id || state.me?.id;
   const basePerms = 68608n; // VIEW_CHANNEL | SEND_MESSAGES | READ_MESSAGE_HISTORY
-  const modPerms = PERM.CREATE_INSTANT_INVITE | PERM.KICK_MEMBERS | PERM.BAN_MEMBERS;
+  const modPerms = PERM.CREATE_INSTANT_INVITE | PERM.KICK_MEMBERS | PERM.BAN_MEMBERS | PERM.MODERATE_MEMBERS;
   const buildUrl = (withMod) =>
     `https://discord.com/oauth2/authorize?client_id=${id}&scope=bot%20applications.commands&permissions=${withMod ? basePerms | modPerms : basePerms}`;
   const urlInput = h("input", { type: "text", value: buildUrl(false), readonly: true, onclick: (e) => e.target.select() });
@@ -1966,7 +2020,7 @@ function openInvite() {
   openModal(
     h("h2", {}, "邀請機器人加入伺服器"),
     h("p", { class: "muted" }, "用你的 Discord 帳號開啟此連結，選擇要加入的伺服器（需要「管理伺服器」權限）。預設權限：檢視頻道、傳送訊息、讀取訊息歷史。"),
-    h("label", { class: "check" }, modCheck, " 額外勾選管理權限（建立邀請、踢出成員、封鎖成員）"),
+    h("label", { class: "check" }, modCheck, " 額外勾選管理權限（建立邀請、踢出、封鎖、禁言）"),
     urlInput,
     h("div", { class: "actions" }, linkBtn),
   );
@@ -2034,7 +2088,21 @@ function openGuildInfo(guildId) {
               },
             },
             icon("shield", 16),
-            "管理封鎖名單",
+            "黑名單（封鎖）",
+          )
+        : null,
+      guildPermissions(g) & PERM.MODERATE_MEMBERS
+        ? h(
+            "button",
+            {
+              class: "btn",
+              onclick: () => {
+                close();
+                openTimeoutsModal(g.id);
+              },
+            },
+            icon("micOff", 16),
+            "禁言名單",
           )
         : null,
     ),
@@ -2147,60 +2215,81 @@ function openBanModal(guildId, user, onSuccess) {
 async function openBansModal(guildId) {
   const g = state.guilds.get(guildId);
   if (!g) return;
-  const listEl = h("div", { class: "ban-list" }, h("div", { class: "muted small", style: "padding:8px 0" }, "載入封鎖名單中…"));
-  const banIdInput = h("input", { type: "text", placeholder: "輸入要封鎖的使用者 ID", inputmode: "numeric" });
+  let allBans = [];
+  const countEl = h("div", { class: "muted small" }, "載入中…");
+  const filterInput = h("input", { type: "text", placeholder: "搜尋名稱、ID 或原因…", oninput: () => renderList() });
+  const listEl = h("div", { class: "ban-list" }, h("div", { class: "muted small", style: "padding:8px 0" }, "載入黑名單中…"));
+  const banIdInput = h("input", { type: "text", placeholder: "輸入要加入黑名單的使用者 ID", inputmode: "numeric" });
   const banByIdBtn = h("button", { class: "btn danger" }, icon("ban", 15), "封鎖");
 
   const close = openModal(
-    h("h2", {}, `封鎖名單 — ${g.name}`),
+    h("h2", {}, `黑名單（封鎖名單）— ${g.name}`),
     h("div", { class: "dm-new" }, banIdInput, banByIdBtn),
+    filterInput,
+    countEl,
     listEl,
     h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => close() }, "關閉")),
   );
 
-  const loadBans = async () => {
-    fill(listEl, h("div", { class: "muted small", style: "padding:8px 0" }, "載入封鎖名單中…"));
-    try {
-      const bans = await api("GET", `/guilds/${guildId}/bans?limit=100`);
-      if (!bans.length) {
-        return fill(listEl, h("div", { class: "muted small", style: "padding:12px 0" }, "目前沒有被封鎖的使用者。"));
-      }
-      fill(
-        listEl,
-        bans.map((b) => {
-          cacheUser(b.user);
-          return h(
+  const renderList = () => {
+    const q = filterInput.value.trim().toLowerCase();
+    const filtered = q
+      ? allBans.filter(
+          (b) =>
+            (b.user.username || "").toLowerCase().includes(q) ||
+            (b.user.global_name || "").toLowerCase().includes(q) ||
+            (b.user.id || "").includes(q) ||
+            (b.reason || "").toLowerCase().includes(q),
+        )
+      : allBans;
+    countEl.textContent = allBans.length ? `共 ${allBans.length} 筆${q ? `，符合篩選 ${filtered.length} 筆` : ""}` : "共 0 筆";
+    if (!filtered.length) {
+      return fill(listEl, h("div", { class: "muted small", style: "padding:12px 0" }, q ? "找不到符合條件的封鎖紀錄。" : "目前黑名單是空的。"));
+    }
+    fill(
+      listEl,
+      filtered.map((b) =>
+        h(
+          "div",
+          { class: "ban-row" },
+          avatarEl(avatarUrl(b.user), null, "sm"),
+          h(
             "div",
-            { class: "ban-row" },
-            avatarEl(avatarUrl(b.user), null, "sm"),
-            h(
-              "div",
-              { class: "ban-info" },
-              h("div", { class: "ban-name" }, displayName(b.user), " ", h("span", { class: "muted small" }, b.user.id)),
-              b.reason ? h("div", { class: "muted small" }, `原因：${b.reason}`) : h("div", { class: "muted small" }, "未填寫原因"),
-            ),
-            h(
-              "button",
-              {
-                class: "btn",
-                onclick: async () => {
-                  if (!confirm(`確定要解除封鎖 ${displayName(b.user)} 嗎？`)) return;
-                  try {
-                    await api("DELETE", `/guilds/${guildId}/bans/${b.user.id}`);
-                    toast(`已解除封鎖 ${displayName(b.user)}`);
-                    loadBans();
-                  } catch (e) {
-                    toast(`解除封鎖失敗：${e.message}`, "error");
-                  }
-                },
+            { class: "ban-info" },
+            h("div", { class: "ban-name" }, displayName(b.user), " ", h("span", { class: "muted small" }, b.user.id)),
+            b.reason ? h("div", { class: "muted small" }, `原因：${b.reason}`) : h("div", { class: "muted small" }, "未填寫原因"),
+          ),
+          h(
+            "button",
+            {
+              class: "btn",
+              onclick: async () => {
+                if (!confirm(`確定要將 ${displayName(b.user)} 移出黑名單（解除封鎖）嗎？`)) return;
+                try {
+                  await api("DELETE", `/guilds/${guildId}/bans/${b.user.id}`);
+                  toast(`已解除封鎖 ${displayName(b.user)}`);
+                  loadBans();
+                } catch (e) {
+                  toast(`解除封鎖失敗：${e.message}`, "error");
+                }
               },
-              "解除封鎖",
-            ),
-          );
-        }),
-      );
+            },
+            "解除封鎖",
+          ),
+        ),
+      ),
+    );
+  };
+
+  const loadBans = async () => {
+    fill(listEl, h("div", { class: "muted small", style: "padding:8px 0" }, "載入黑名單中…"));
+    try {
+      allBans = await api("GET", `/guilds/${guildId}/bans?limit=1000`);
+      allBans.forEach((b) => cacheUser(b.user));
+      renderList();
     } catch (e) {
-      fill(listEl, h("div", { class: "error small" }, `無法載入封鎖名單：${e.message}`));
+      countEl.textContent = "";
+      fill(listEl, h("div", { class: "error small" }, `無法載入黑名單：${e.message}`));
     }
   };
 
@@ -2215,6 +2304,187 @@ async function openBansModal(guildId) {
   banIdInput.addEventListener("keydown", (e) => e.key === "Enter" && triggerBanById());
 
   loadBans();
+}
+
+async function clearTimeoutMember(guildId, user, reason = "") {
+  const g = state.guilds.get(guildId);
+  const name = user.username ? displayName(user, guildId) : user.id;
+  try {
+    const updated = await api("PATCH", `/guilds/${guildId}/members/${user.id}`, { communication_disabled_until: null }, false, reason);
+    if (g) {
+      const prev = g.members.get(user.id);
+      if (prev) g.members.set(user.id, { ...prev, ...updated, communication_disabled_until: null });
+    }
+    refreshGuildView(guildId);
+    toast(`已解除禁言 ${name}`);
+    return true;
+  } catch (e) {
+    toast(`解除禁言失敗：${e.message}`, "error");
+    return false;
+  }
+}
+
+function openTimeoutModal(guildId, user, onSuccess) {
+  const g = state.guilds.get(guildId);
+  if (!g) return;
+  const name = user.username ? displayName(user, guildId) : user.id;
+  const durSelect = h(
+    "select",
+    {},
+    h("option", { value: "60" }, "60 秒"),
+    h("option", { value: "300" }, "5 分鐘"),
+    h("option", { value: "600", selected: true }, "10 分鐘"),
+    h("option", { value: "3600" }, "1 小時"),
+    h("option", { value: "86400" }, "1 天"),
+    h("option", { value: "604800" }, "1 週"),
+    h("option", { value: "2419200" }, "28 天（上限）"),
+  );
+  const reasonInput = h("input", { type: "text", placeholder: "選填（會記錄在伺服器稽核日誌）", maxlength: 512 });
+  const submitBtn = h("button", { class: "btn danger" }, icon("micOff", 16), "確認禁言");
+  const close = openModal(
+    h("h2", {}, `禁言成員：${name}`),
+    h("p", { class: "muted small" }, `禁言期間 ${name}（ID：${user.id}）將無法在「${g.name}」發言、新增反應或加入語音頻道。`),
+    h("label", {}, "禁言時長"),
+    durSelect,
+    h("label", {}, "原因（Audit Log）"),
+    reasonInput,
+    h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => close() }, "取消"), submitBtn),
+  );
+  submitBtn.onclick = async () => {
+    submitBtn.disabled = true;
+    const until = new Date(Date.now() + Number(durSelect.value) * 1000).toISOString();
+    try {
+      const updated = await api(
+        "PATCH",
+        `/guilds/${guildId}/members/${user.id}`,
+        { communication_disabled_until: until },
+        false,
+        reasonInput.value,
+      );
+      if (updated?.user) cacheUser(updated.user);
+      const prev = g.members.get(user.id);
+      g.members.set(user.id, { ...prev, ...updated, communication_disabled_until: updated?.communication_disabled_until ?? until });
+      refreshGuildView(guildId);
+      toast(`已禁言 ${name}（${durSelect.selectedOptions[0].textContent}）`);
+      close();
+      if (onSuccess) onSuccess();
+    } catch (e) {
+      toast(`禁言失敗：${e.message}`, "error");
+      submitBtn.disabled = false;
+    }
+  };
+  reasonInput.focus();
+}
+
+function openTimeoutsModal(guildId) {
+  const g = state.guilds.get(guildId);
+  if (!g) return;
+  const countEl = h("div", { class: "muted small" });
+  const filterInput = h("input", { type: "text", placeholder: "搜尋名稱或 ID…", oninput: () => renderList() });
+  const listEl = h("div", { class: "ban-list" });
+  const idInput = h("input", { type: "text", placeholder: "輸入要禁言的使用者 ID", inputmode: "numeric" });
+  const addBtn = h("button", { class: "btn danger" }, icon("micOff", 15), "禁言");
+  const refreshBtn = h("button", { class: "btn" }, "重新整理成員");
+
+  const close = openModal(
+    h("h2", {}, `禁言名單 — ${g.name}`),
+    !(state.intents & INTENTS.GUILD_MEMBERS)
+      ? h("p", { class: "muted small", style: "margin-top:0" }, "未開啟 Server Members Intent，清單可能不完整；你仍可直接輸入使用者 ID 進行禁言或解除。")
+      : null,
+    h("div", { class: "dm-new" }, idInput, addBtn),
+    filterInput,
+    countEl,
+    listEl,
+    h("div", { class: "actions" }, refreshBtn, h("button", { class: "btn", onclick: () => close() }, "關閉")),
+  );
+
+  const renderList = () => {
+    const q = filterInput.value.trim().toLowerCase();
+    const muted = [...g.members.values()]
+      .filter((m) => isTimedOut(m))
+      .map((m) => ({ m, u: state.users.get(m.user.id) || m.user }))
+      .sort((a, b) => new Date(a.m.communication_disabled_until) - new Date(b.m.communication_disabled_until));
+    const filtered = q
+      ? muted.filter(
+          ({ u }) =>
+            (displayName(u, guildId) || "").toLowerCase().includes(q) ||
+            (u.username || "").toLowerCase().includes(q) ||
+            (u.id || "").includes(q),
+        )
+      : muted;
+
+    countEl.textContent = `目前共 ${muted.length} 位禁言中${q ? `，符合篩選 ${filtered.length} 位` : ""}`;
+    if (!filtered.length) {
+      return fill(listEl, h("div", { class: "muted small", style: "padding:12px 0" }, q ? "找不到符合條件的禁言成員。" : "目前沒有被禁言的成員。"));
+    }
+    fill(
+      listEl,
+      filtered.map(({ m, u }) =>
+        h(
+          "div",
+          { class: "ban-row" },
+          avatarEl(memberAvatarUrl(guildId, m, u), statusOf(u.id, guildId), "sm"),
+          h(
+            "div",
+            { class: "ban-info" },
+            h("div", { class: "ban-name" }, displayName(u, guildId), " ", h("span", { class: "muted small" }, u.id)),
+            h("div", { class: "muted small" }, `${fmtRemaining(m.communication_disabled_until)}（至 ${fmtTime(m.communication_disabled_until)}）`),
+          ),
+          h(
+            "button",
+            {
+              class: "btn",
+              onclick: () => {
+                close();
+                openTimeoutModal(guildId, u, () => openTimeoutsModal(guildId));
+              },
+            },
+            "調整",
+          ),
+          h(
+            "button",
+            {
+              class: "btn",
+              onclick: async () => {
+                if (!confirm(`確定要解除禁言 ${displayName(u, guildId)} 嗎？`)) return;
+                if (await clearTimeoutMember(guildId, u)) renderList();
+              },
+            },
+            "解除",
+          ),
+        ),
+      ),
+    );
+  };
+
+  refreshBtn.onclick = async () => {
+    refreshBtn.disabled = true;
+    try {
+      const members = await api("GET", `/guilds/${guildId}/members?limit=1000`);
+      for (const m of members) {
+        cacheUser(m.user);
+        g.members.set(m.user.id, m);
+      }
+      renderList();
+      toast(`已更新 ${members.length} 位成員資料`);
+    } catch (e) {
+      toast(`更新成員失敗：${e.message}`, "error");
+    } finally {
+      refreshBtn.disabled = false;
+    }
+  };
+
+  const triggerTimeoutById = () => {
+    const id = idInput.value.trim();
+    if (!/^\d{15,22}$/.test(id)) return toast("請輸入正確的使用者 ID（數字）", "warn");
+    const u = state.users.get(id) || { id };
+    close();
+    openTimeoutModal(guildId, u, () => openTimeoutsModal(guildId));
+  };
+  addBtn.onclick = triggerTimeoutById;
+  idInput.addEventListener("keydown", (e) => e.key === "Enter" && triggerTimeoutById());
+
+  renderList();
 }
 
 function openCreateInviteModal(guildId, defaultChannelId) {

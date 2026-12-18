@@ -1082,9 +1082,17 @@ img.avatar {
   width: 100%;
   margin-top: 12px;
 }
+.profile-card .timeout-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #fa777c;
+  font-weight: 600;
+}
 .profile-card .pc-actions {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-top: 8px;
 }
 .profile-card .pc-actions:empty {
@@ -1230,6 +1238,10 @@ img.avatar {
   padding: 6px 10px;
   font-size: 13px;
   white-space: nowrap;
+  flex-shrink: 0;
+}
+.modal > input[type="text"] + .muted.small {
+  margin-top: 8px;
 }
 
 .toasts {
